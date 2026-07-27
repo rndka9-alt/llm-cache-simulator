@@ -1,0 +1,111 @@
+{
+  "costModel": {
+    "readTokenSavingsRate": 0.9,
+    "writeTokenPremiumRate": 0.25
+  },
+  "results": [
+    {
+      "cacheHitSimulatorName": "calibrated",
+      "policyName": "production",
+      "requests": [
+        {
+          "anchorIndexes": [],
+          "atMinute": 0,
+          "elapsedMinutes": 0,
+          "inputTokens": 1518,
+          "markerPrefixTokens": [1505],
+          "netSavedTokens": -376.25,
+          "policyMarkerCount": 1,
+          "readTokens": 0,
+          "requestIndex": 0,
+          "wireMarkerCount": 1,
+          "writeTokens": 1505
+        },
+        {
+          "anchorIndexes": [],
+          "atMinute": 1,
+          "elapsedMinutes": 1,
+          "inputTokens": 1540,
+          "markerPrefixTokens": [1505, 1537],
+          "netSavedTokens": 1346.5,
+          "policyMarkerCount": 2,
+          "readTokens": 1505,
+          "requestIndex": 1,
+          "wireMarkerCount": 2,
+          "writeTokens": 32
+        },
+        {
+          "anchorIndexes": [],
+          "atMinute": 2,
+          "elapsedMinutes": 1,
+          "inputTokens": 1562,
+          "markerPrefixTokens": [1505, 1537, 1559],
+          "netSavedTokens": 1377.8,
+          "policyMarkerCount": 3,
+          "readTokens": 1537,
+          "requestIndex": 2,
+          "wireMarkerCount": 3,
+          "writeTokens": 22
+        }
+      ],
+      "scenarioId": "standalone-append-smoke",
+      "scenarioLabel": "Standalone append smoke",
+      "totalInputTokens": 4620,
+      "totalNetSavedTokens": 2348.05,
+      "totalReadTokens": 3042,
+      "totalWriteTokens": 1559
+    },
+    {
+      "cacheHitSimulatorName": "calibrated",
+      "policyName": "no-cache",
+      "requests": [
+        {
+          "anchorIndexes": [],
+          "atMinute": 0,
+          "elapsedMinutes": 0,
+          "inputTokens": 1518,
+          "markerPrefixTokens": [],
+          "netSavedTokens": 0,
+          "policyMarkerCount": 0,
+          "readTokens": 0,
+          "requestIndex": 0,
+          "wireMarkerCount": 0,
+          "writeTokens": 0
+        },
+        {
+          "anchorIndexes": [],
+          "atMinute": 1,
+          "elapsedMinutes": 1,
+          "inputTokens": 1540,
+          "markerPrefixTokens": [],
+          "netSavedTokens": 0,
+          "policyMarkerCount": 0,
+          "readTokens": 0,
+          "requestIndex": 1,
+          "wireMarkerCount": 0,
+          "writeTokens": 0
+        },
+        {
+          "anchorIndexes": [],
+          "atMinute": 2,
+          "elapsedMinutes": 1,
+          "inputTokens": 1562,
+          "markerPrefixTokens": [],
+          "netSavedTokens": 0,
+          "policyMarkerCount": 0,
+          "readTokens": 0,
+          "requestIndex": 2,
+          "wireMarkerCount": 0,
+          "writeTokens": 0
+        }
+      ],
+      "scenarioId": "standalone-append-smoke",
+      "scenarioLabel": "Standalone append smoke",
+      "totalInputTokens": 4620,
+      "totalNetSavedTokens": 0,
+      "totalReadTokens": 0,
+      "totalWriteTokens": 0
+    }
+  ],
+  "schemaVersion": 1
+}
