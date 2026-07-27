@@ -1,38 +1,20 @@
-export type JsonPrimitive = string | number | boolean | null;
+import type { LlmContentPart, LlmImagePart, LlmTextPart } from "llm-io";
 
-export type JsonArray = readonly JsonValue[];
+export type {
+  JsonArray,
+  JsonObject,
+  JsonPrimitive,
+  JsonValue,
+  LlmContentPart,
+  LlmImagePart,
+  LlmMessage,
+  LlmMessageRole,
+  LlmPromptCacheBreakpoint,
+  LlmTextPart,
+} from "llm-io";
 
-export interface JsonObject {
-  [key: string]: JsonValue | undefined;
-}
-
-export type JsonValue = JsonPrimitive | JsonObject | JsonArray;
-
-export type LlmMessageRole = "system" | "user" | "assistant" | "tool";
-
-export interface LlmPromptCacheBreakpoint extends JsonObject {
-  mode: "explicit";
-}
-
-export interface LlmTextPart extends JsonObject {
-  cacheBreakpoint?: LlmPromptCacheBreakpoint;
-  text: string;
-  type: "text";
-}
-
-export interface LlmImagePart extends JsonObject {
-  cacheBreakpoint?: LlmPromptCacheBreakpoint;
-  source: JsonObject;
-  type: "image";
-}
-
-export interface LlmStructuredPart extends JsonObject {
-  type: string;
-}
-
-export type LlmContentPart = LlmTextPart | LlmImagePart | LlmStructuredPart;
-
-export interface LlmMessage {
-  content: readonly LlmContentPart[];
-  role: LlmMessageRole;
-}
+// 이전 공개 이름은 유지하되 실제 메시지 계약은 llm-io의 union을 기준으로 삼는다.
+export type LlmStructuredPart = Exclude<
+  LlmContentPart,
+  LlmImagePart | LlmTextPart
+>;
