@@ -19,3 +19,16 @@ npm run sim:run -- examples/sim/basic.json
 기본 `production` 정책은 `production-v016` 프리셋을 사용한다. 이 프리셋은 해당 버전의 플래너 동작을 고정한 비교군이며, 저장소의 읽기·쓰기 생명주기는 포함하지 않는다.
 
 코드에서 임의 정책을 실험할 때는 `ReplayCachePolicyFactory`를 구현해 `simulate`에 전달한다. JSON 실행기는 현재 `production`과 `no-cache` 비교군을 제공한다.
+
+## 버전 관리
+
+Git dependency 설치 시 `prepare`가 package build를 생성한다. 첫 tag는 현재 package version을 사용하고, 이후부터 변경 범위에 맞는 SemVer 단계를 선택한다.
+
+```bash
+./version.sh current
+./version.sh patch
+./version.sh minor
+./version.sh major
+```
+
+스크립트는 clean `main` branch에서 검증, release commit, annotated tag 생성 후 `main`과 해당 tag만 origin에 atomic push한다. GitHub Release는 생성하지 않는다.

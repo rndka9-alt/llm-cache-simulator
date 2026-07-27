@@ -27,6 +27,7 @@
     "build": "node scripts/build.mjs && tsc -p tsconfig.build.json",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
+    "prepare": "npm run build",
     "sim:run": "npm run build --silent && node dist/cli.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
