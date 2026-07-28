@@ -31,7 +31,10 @@
     "sim:run": "npm run build --silent && node dist/cli.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "verify": "npm run format:check && npm run typecheck && npm test && npm run build"
+    "verify": "npm run format:check && npm run typecheck && npm test && npm run web:verify && npm run build",
+    "web:build": "npm --prefix web run build",
+    "web:dev": "npm --prefix web run dev",
+    "web:verify": "npm --prefix web run verify"
   },
   "dependencies": {
     "llm-io": "github:rndka9-alt/llm-io#794ab4a105b9abfc57223f2797ac746fc72d07f6",

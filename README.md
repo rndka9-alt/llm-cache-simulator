@@ -20,6 +20,16 @@ npm run sim:run -- examples/sim/basic.json
 
 코드에서 임의 정책을 실험할 때는 `ReplayCachePolicyFactory`를 구현해 `simulate`에 전달한다. JSON 실행기는 현재 `production`과 `no-cache` 비교군을 제공한다.
 
+## 웹 UI
+
+브라우저 안에서 `.risup`/`.risupreset`을 디코딩하고 민감한 본문을 숫자 레이아웃으로 환원한 뒤 시뮬레이션할 수 있다. 웹 패키지는 npm workspace와 분리되어 있다.
+
+```bash
+npm install --prefix web
+npm run web:dev
+npm run web:build
+```
+
 ## 버전 관리
 
 Git dependency 설치 시 `prepare`가 package build를 생성한다. 첫 tag는 현재 package version을 사용하고, 이후부터 변경 범위에 맞는 SemVer 단계를 선택한다.
