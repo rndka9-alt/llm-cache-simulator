@@ -74,6 +74,11 @@ interface LayoutRow {
   type: string;
 }
 
+interface LayoutRole {
+  label: string;
+  tooltip: string;
+}
+
 const NUMBER_FORMATTER = new Intl.NumberFormat("ko-KR", {
   maximumFractionDigits: 0,
 });
@@ -85,16 +90,16 @@ const BACKEND_CONDITIONS: Record<CacheBackendAssumption, BackendCondition> = {
   calibrated: {
     label: "30분 만료 · 읽으면 연장",
     tooltip:
-      "실측으로 확인된 조건이에요. 캐시는 30분 뒤 만료되지만 읽을 때마다 시간이 연장되고, 슬롯은 대화별로 분리돼요.",
+      "실측으로 확인된 조건이에요. 캐시는 30분 뒤 만료되지만 읽을 때마다 시간이 연장되고, 각 대화의 캐시는 따로 보관돼요.",
   },
   optimistic: {
     label: "만료 없음",
-    tooltip: "캐시가 만료되지 않고, 슬롯은 대화별로 분리된다고 가정해요.",
+    tooltip: "캐시가 만료되지 않고, 각 대화의 캐시는 따로 보관된다고 가정해요.",
   },
   pessimistic: {
     label: "30분 만료 · 연장 없음",
     tooltip:
-      "캐시는 30분 뒤 만료되고 읽어도 시간이 연장되지 않으며, 슬롯은 다른 대화와 함께 써서 서로 경쟁해요.",
+      "캐시는 30분 뒤 만료되고 읽어도 시간이 연장되지 않으며, 다른 대화의 캐시와 저장 공간을 함께 써서 서로 경쟁해요.",
   },
 };
 const METRIC_TOOLTIPS = {
@@ -147,12 +152,34 @@ function cardSignals(card: SanitizedCard): string[] {
     (card.defaultText?.stateReadCbsCount ?? 0);
   const signals: string[] = [];
   if (volatileCount > 0) {
-    signals.push(`매 요청 변동 ${volatileCount}`);
+    signals.push(`요청마다 바뀌는 CBS ${volatileCount}개`);
   }
   if (stateReadCount > 0) {
-    signals.push(`상태 읽기 ${stateReadCount}`);
+    signals.push(`상태를 읽는 CBS ${stateReadCount}개`);
   }
   return signals;
+}
+
+function chatRangeDetail(card: SanitizedCard): string {
+  if (card.rangeStart === 0 && card.rangeEnd === "end") {
+    return "전체 대화";
+  }
+  if (
+    card.rangeStart !== undefined &&
+    card.rangeStart < 0 &&
+    card.rangeEnd === "end"
+  ) {
+    return `최근 ${formatNumber(Math.abs(card.rangeStart))}턴`;
+  }
+  const rangeStart =
+    card.rangeStart === undefined ? "지정 없음" : String(card.rangeStart);
+  const rangeEnd =
+    card.rangeEnd === undefined
+      ? "지정 없음"
+      : card.rangeEnd === "end"
+        ? "마지막"
+        : String(card.rangeEnd);
+  return `대화 범위 · 시작 ${rangeStart}, 끝 ${rangeEnd}`;
 }
 
 function templateLayoutRows(
@@ -160,10 +187,7 @@ function templateLayoutRows(
 ): LayoutRow[] {
   return layout.cards.map((card, index) => ({
     characters: cardCharacters(card),
-    detail:
-      card.type === "chat"
-        ? `${String(card.rangeStart)} .. ${String(card.rangeEnd)}`
-        : "",
+    detail: card.type === "chat" ? chatRangeDetail(card) : "",
     index: index + 1,
     signals: cardSignals(card),
     type: card.type,
@@ -189,10 +213,10 @@ function legacyLayoutRows(
         index: index + 1,
         signals: [
           ...(text.volatileCbsCount > 0
-            ? [`매 요청 변동 ${text.volatileCbsCount}`]
+            ? [`요청마다 바뀌는 CBS ${text.volatileCbsCount}개`]
             : []),
           ...(text.stateReadCbsCount > 0
-            ? [`상태 읽기 ${text.stateReadCbsCount}`]
+            ? [`상태를 읽는 CBS ${text.stateReadCbsCount}개`]
             : []),
         ],
         type,
@@ -205,6 +229,104 @@ function layoutRows(layout: SanitizedPresetLayout): LayoutRow[] {
   return layout.format === "template"
     ? templateLayoutRows(layout)
     : legacyLayoutRows(layout);
+}
+
+function layoutRole(type: string): LayoutRole {
+  switch (type) {
+    case "plain":
+      return {
+        label: "일반 지침",
+        tooltip: "시스템 지침이나 일반 프롬프트를 컨텍스트에 넣는 카드예요.",
+      };
+    case "jailbreak":
+      return {
+        label: "추가 지침",
+        tooltip: "모델이 따라야 할 보조 지침을 컨텍스트에 넣는 카드예요.",
+      };
+    case "cot":
+      return {
+        label: "생각 과정",
+        tooltip: "응답 전 생각 과정을 구성하는 지침을 넣는 카드예요.",
+      };
+    case "chatML":
+      return {
+        label: "ChatML 지침",
+        tooltip: "ChatML 형식의 고정 지침을 컨텍스트에 넣는 카드예요.",
+      };
+    case "persona":
+      return {
+        label: "페르소나",
+        tooltip: "사용자 페르소나 정보를 컨텍스트에 넣는 카드예요.",
+      };
+    case "description":
+      return {
+        label: "캐릭터 설명",
+        tooltip: "캐릭터 설명을 컨텍스트에 넣는 카드예요.",
+      };
+    case "lorebook":
+      return {
+        label: "로어북",
+        tooltip: "조건에 따라 로어북 내용을 컨텍스트에 넣는 카드예요.",
+      };
+    case "postEverything":
+      return {
+        label: "마지막 지침",
+        tooltip: "다른 내용 뒤에 마지막으로 붙는 지침 카드예요.",
+      };
+    case "memory":
+      return {
+        label: "메모리",
+        tooltip: "대화에서 갱신되는 메모리 내용을 컨텍스트에 넣는 카드예요.",
+      };
+    case "authornote":
+      return {
+        label: "작가 노트",
+        tooltip: "현재 대화에 적용할 작가 노트를 컨텍스트에 넣는 카드예요.",
+      };
+    case "chat":
+      return {
+        label: "대화",
+        tooltip: "대화 턴을 지정한 범위만큼 컨텍스트에 넣는 카드예요.",
+      };
+    case "cache":
+      return {
+        label: "캐시 지점",
+        tooltip:
+          "여기까지의 내용을 캐시에 저장하도록 표시하는 브레이크포인트예요.",
+      };
+    case "main":
+      return {
+        label: "기본 프롬프트",
+        tooltip: "대화의 기본 지침을 컨텍스트에 넣는 영역이에요.",
+      };
+    case "globalNote":
+      return {
+        label: "전체 메모",
+        tooltip: "모든 대화에 적용할 메모를 컨텍스트에 넣는 영역이에요.",
+      };
+    default:
+      return {
+        label: "알 수 없는 카드",
+        tooltip: "현재 화면이 역할을 설명할 수 없는 카드예요.",
+      };
+  }
+}
+
+function LayoutRoleLabel({ type }: { type: string }) {
+  const role = layoutRole(type);
+  return (
+    <Tooltip content={role.tooltip} placement="bottom">
+      {(tooltipId) => (
+        <span
+          aria-describedby={tooltipId}
+          className="cursor-help font-medium text-zinc-900 underline decoration-zinc-300 decoration-dotted underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+          tabIndex={0}
+        >
+          {role.label}
+        </span>
+      )}
+    </Tooltip>
+  );
 }
 
 function createScenarioEfficiencyRows(
@@ -385,6 +507,74 @@ function MetricLabel({
         </span>
       )}
     </Tooltip>
+  );
+}
+
+export function PresetLayoutDetails({
+  layout,
+}: {
+  layout: SanitizedPresetLayout;
+}) {
+  const rows = layoutRows(layout);
+  const columnClassName = rows.length > 1 ? "sm:columns-2 sm:gap-px" : "";
+  return (
+    <details className="rounded-2xl border border-zinc-200 bg-white">
+      <summary className="cursor-pointer px-4 py-4 sm:px-5">
+        <div className="ml-2 inline-flex w-[calc(100%_-_1rem)] flex-wrap items-end justify-between gap-3 align-middle">
+          <div>
+            <p className="text-xs font-semibold tracking-[0.16em] text-zinc-400 uppercase">
+              01 · 프리셋 구성
+            </p>
+            <h2
+              id="layout-heading"
+              className="mt-1.5 text-xl font-semibold tracking-tight text-zinc-950"
+            >
+              프리셋 레이아웃
+            </h2>
+          </div>
+          <p className="text-sm text-zinc-500">
+            {layout.format === "template"
+              ? `${layout.cardCount}개 카드`
+              : "기본 프롬프트 구성"}
+          </p>
+        </div>
+      </summary>
+      <div className="border-t border-zinc-100 p-3 sm:p-4">
+        <ol
+          className={`overflow-hidden rounded-xl border border-zinc-200 bg-zinc-200 ${columnClassName}`.trim()}
+        >
+          {rows.map((row) => (
+            <li
+              className="mb-px min-w-0 break-inside-avoid bg-white px-4 py-3 last:mb-0"
+              key={`${row.index}-${row.type}`}
+            >
+              <div className="flex items-start gap-3">
+                <span className="w-5 shrink-0 text-xs tabular-nums text-zinc-400">
+                  {row.index}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
+                    <LayoutRoleLabel type={row.type} />
+                    <span className="shrink-0 text-xs tabular-nums text-zinc-500">
+                      {row.characters === 0
+                        ? "별도 본문 없음"
+                        : `${formatNumber(row.characters)}자 · 예상 ${formatNumber(
+                            Math.round(row.characters / 4),
+                          )}토큰`}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-xs leading-5 text-zinc-500">
+                    {[row.detail, ...row.signals]
+                      .filter((value) => value.length > 0)
+                      .join(" · ") || "추가 특성 없음"}
+                  </p>
+                </div>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </details>
   );
 }
 
@@ -580,10 +770,6 @@ export function App() {
     setStateReadBehavior(nextBehavior);
   };
 
-  const rows = useMemo(
-    () => (layout === null ? [] : layoutRows(layout)),
-    [layout],
-  );
   const scenarioPresetAvailability = useMemo(
     () =>
       layout === null
@@ -631,23 +817,23 @@ export function App() {
       : (progress.completedRuns / progress.totalRuns) * 100;
 
   return (
-    <main className="mx-auto min-h-screen max-w-6xl px-5 py-12 sm:px-8 sm:py-16">
-      <header className="mb-10 max-w-3xl">
-        <p className="mb-3 text-xs font-semibold tracking-[0.2em] text-emerald-700 uppercase">
-          Local-only diagnostic
+    <main className="mx-auto min-h-screen max-w-6xl px-5 py-8 sm:px-8 sm:py-10">
+      <header className="mb-7 max-w-3xl">
+        <p className="mb-2 text-xs font-semibold tracking-[0.2em] text-emerald-700 uppercase">
+          브라우저 안에서만 분석
         </p>
         <h1 className="text-3xl font-semibold tracking-[-0.04em] text-zinc-950 sm:text-4xl">
           LLM Cache Simulator
         </h1>
-        <p className="mt-4 text-sm leading-6 text-zinc-600 sm:text-base">
-          프리셋의 본문과 카드 이름은 브라우저 Worker 안에서 숫자 레이아웃으로
-          환원되며, 파일은 서버로 전송되지 않아요.
+        <p className="mt-3 text-sm leading-6 text-zinc-600 sm:text-base">
+          프리셋의 본문과 카드 이름은 브라우저 안에서 숫자 레이아웃으로 바뀌며,
+          파일은 서버로 전송되지 않아요.
         </p>
       </header>
 
       <section aria-labelledby="file-heading">
         <div
-          className={`cursor-pointer rounded-2xl border border-dashed px-6 py-12 text-center transition ${
+          className={`cursor-pointer rounded-2xl border border-dashed px-6 py-8 text-center transition sm:py-9 ${
             dragging
               ? "border-emerald-600 bg-emerald-50"
               : "border-zinc-300 bg-white hover:border-zinc-500"
@@ -694,84 +880,13 @@ export function App() {
 
       {layout !== null && (
         <>
-          <section className="mt-14" aria-labelledby="layout-heading">
-            <details className="rounded-2xl border border-zinc-200 bg-white">
-              <summary className="cursor-pointer px-5 py-5 sm:px-6">
-                <div className="ml-2 inline-flex w-[calc(100%_-_1rem)] flex-wrap items-end justify-between gap-3 align-middle">
-                  <div>
-                    <p className="text-xs font-semibold tracking-[0.16em] text-zinc-400 uppercase">
-                      01 · Sanitized layout
-                    </p>
-                    <h2
-                      id="layout-heading"
-                      className="mt-2 text-xl font-semibold tracking-tight text-zinc-950"
-                    >
-                      프리셋 레이아웃
-                    </h2>
-                  </div>
-                  <p className="text-sm text-zinc-500">
-                    {layout.format === "template"
-                      ? `${layout.cardCount}개 카드`
-                      : "레거시 조립 형식"}
-                  </p>
-                </div>
-              </summary>
-              <div className="border-t border-zinc-100 p-4 sm:p-5">
-                {layout.format === "template" && (
-                  <p className="mb-4 overflow-x-auto whitespace-nowrap rounded-xl bg-zinc-100 px-4 py-3 font-mono text-xs text-zinc-600">
-                    {layout.signature}
-                  </p>
-                )}
-
-                <div className="overflow-x-auto rounded-xl border border-zinc-200">
-                  <table className="w-full min-w-2xl border-collapse text-left text-sm">
-                    <thead className="border-b border-zinc-200 text-xs text-zinc-500">
-                      <tr>
-                        <th className="px-4 py-3 font-medium">#</th>
-                        <th className="px-4 py-3 font-medium">카드 타입</th>
-                        <th className="px-4 py-3 text-right font-medium">
-                          문자
-                        </th>
-                        <th className="px-4 py-3 text-right font-medium">
-                          근사 토큰
-                        </th>
-                        <th className="px-4 py-3 font-medium">
-                          범위 / 변동 신호
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100">
-                      {rows.map((row) => (
-                        <tr key={`${row.index}-${row.type}`}>
-                          <td className="px-4 py-3 text-zinc-400">
-                            {row.index}
-                          </td>
-                          <td className="px-4 py-3 font-medium text-zinc-900">
-                            {row.type}
-                          </td>
-                          <td className="px-4 py-3 text-right tabular-nums text-zinc-600">
-                            {formatNumber(row.characters)}
-                          </td>
-                          <td className="px-4 py-3 text-right tabular-nums text-zinc-600">
-                            {formatNumber(Math.round(row.characters / 4))}
-                          </td>
-                          <td className="px-4 py-3 text-zinc-500">
-                            {[row.detail, ...row.signals]
-                              .filter((value) => value.length > 0)
-                              .join(" · ") || "고정"}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            </details>
+          <section className="mt-10" aria-labelledby="layout-heading">
+            <PresetLayoutDetails layout={layout} />
           </section>
 
-          <section className="mt-14" aria-labelledby="parameters-heading">
+          <section className="mt-10" aria-labelledby="parameters-heading">
             <p className="text-xs font-semibold tracking-[0.16em] text-zinc-400 uppercase">
-              02 · Session model
+              02 · 사용 패턴
             </p>
             <h2
               id="parameters-heading"
@@ -784,7 +899,7 @@ export function App() {
               없는 사용 패턴은 “해당 없음”으로 남기고 계산에서 제외해요.
             </p>
             <fieldset
-              className="mt-5 rounded-xl border border-zinc-200 bg-white px-4 py-4"
+              className="mt-4 rounded-xl border border-zinc-200 bg-white px-4 py-3"
               disabled={!hasStateReadCbs || status === "running"}
             >
               <legend className="px-1 text-xs font-medium text-zinc-700">
@@ -848,7 +963,7 @@ export function App() {
                 )}
               </div>
             </fieldset>
-            <ul className="mt-5 grid gap-2 sm:grid-cols-2">
+            <ul className="mt-4 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
               {scenarioPresetAvailability.map((availability) => (
                 <li
                   className={`rounded-xl border px-4 py-3 ${
@@ -873,7 +988,7 @@ export function App() {
               ))}
             </ul>
 
-            <div className="mt-5 flex flex-wrap items-center gap-4">
+            <div className="mt-4 flex flex-wrap items-center gap-4">
               <button
                 className="rounded-xl bg-zinc-950 px-5 py-3 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:bg-zinc-300"
                 disabled={status === "running"}
@@ -885,12 +1000,12 @@ export function App() {
                   : `${availablePatternCount}개 사용 패턴 실행`}
               </button>
               <p className="text-xs text-zinc-500">
-                정책 production · 백엔드 3종 · 비용 0.9 / 0.25
+                캐시 환경 3가지 · 읽기 90% 절감 · 쓰기 25% 추가 비용
               </p>
             </div>
 
             {status === "running" && (
-              <div className="mt-5" aria-live="polite">
+              <div className="mt-4" aria-live="polite">
                 <div className="mb-2 flex justify-between text-xs text-zinc-500">
                   <span>
                     {progress.currentRunLabel === null
@@ -914,11 +1029,11 @@ export function App() {
       )}
 
       {report !== null && (
-        <section className="mt-14 pb-16" aria-labelledby="results-heading">
+        <section className="mt-10 pb-12" aria-labelledby="results-heading">
           <div className="flex flex-wrap items-end justify-between gap-5">
             <div>
               <p className="text-xs font-semibold tracking-[0.16em] text-zinc-400 uppercase">
-                03 · Results
+                03 · 결과
               </p>
               <h2
                 id="results-heading"
@@ -960,11 +1075,11 @@ export function App() {
             않았을 때 = 0%예요.
           </p>
 
-          <div className="mt-5 rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5">
+          <div className="mt-4 rounded-2xl border border-zinc-200 bg-white p-4">
             <h3 className="text-sm font-medium text-zinc-900">효율 범위</h3>
             <p className="mt-1 text-sm text-zinc-600">
-              막대는 캐시 생명주기 가정 세 가지에 걸친 효율의 폭이고, 점은 실측
-              조건에서의 값이에요.
+              막대는 캐시가 유지되는 환경 세 가지에서 나올 수 있는 효율의
+              폭이고, 점은 실제 환경에 가장 가까운 조건의 값이에요.
             </p>
             <div
               aria-label="효율 범위 범례"
@@ -983,7 +1098,7 @@ export function App() {
                   aria-hidden="true"
                   className="h-4 w-4 rounded-full border-2 border-white bg-zinc-950 shadow-sm"
                 />
-                점 · 실측 조건의 값
+                점 · 실제 환경의 값
               </span>
               <span>캐시를 쓰지 않았을 때 = 0%</span>
             </div>
@@ -994,14 +1109,14 @@ export function App() {
             </div>
           </div>
 
-          <div className="mt-5 overflow-x-auto rounded-2xl border border-zinc-200 bg-white">
+          <div className="mt-4 overflow-x-auto rounded-2xl border border-zinc-200 bg-white">
             <table className="w-full min-w-3xl border-collapse text-left text-sm">
               <thead className="border-b border-zinc-200 text-xs text-zinc-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">
-                    사용 패턴 · 실측 조건 높은 순
+                    사용 패턴 · 실제 환경 기준 높은 순
                   </th>
-                  <th className="px-4 py-3 font-medium">실측 조건</th>
+                  <th className="px-4 py-3 font-medium">실제 환경</th>
                   <th className="min-w-md px-4 py-3 font-medium">효율 범위</th>
                 </tr>
               </thead>
@@ -1161,13 +1276,13 @@ export function App() {
           {selectedResult !== undefined &&
             selectedScenarioRow !== undefined &&
             selectedScenarioEvents !== null && (
-              <div className="mt-10 min-w-0">
+              <div className="mt-8 min-w-0">
                 <div className="mb-4">
                   <h3 className="text-base font-semibold text-zinc-950">
                     {selectedScenarioRow.label}
                   </h3>
                   <p className="mt-1 text-xs text-zinc-500">
-                    production · 30분 만료 · 읽으면 연장
+                    30분 만료 · 읽으면 연장
                     {selectedScenarioRow.calibratedResults.length > 1
                       ? ` · ${selectedScenarioRow.calibratedResults.length}개 세션 중 첫 세션`
                       : ""}
@@ -1184,7 +1299,7 @@ export function App() {
                   requests={selectedResult.requests}
                 />
 
-                <h4 className="mt-8 mb-3 text-sm font-semibold text-zinc-950">
+                <h4 className="mt-6 mb-3 text-sm font-semibold text-zinc-950">
                   요청별 로그
                 </h4>
                 <div className="max-h-[32rem] overflow-auto rounded-2xl border border-zinc-200 bg-white">

@@ -2,8 +2,12 @@ import type { StandaloneReplayRequestLog } from "@simulator";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import type { ScenarioRequestEventMap } from "../scenario";
-import { RequestCharts } from "./RequestCharts";
+import type {
+  ScenarioEvent,
+  ScenarioEventType,
+  ScenarioRequestEventMap,
+} from "../scenario";
+import { EventLane, RequestCharts } from "./RequestCharts";
 
 const REQUESTS: readonly StandaloneReplayRequestLog[] = [
   {
@@ -51,6 +55,28 @@ const EVENTS: ScenarioRequestEventMap = {
   ],
 };
 
+const ACTIVE_EVENT = {
+  cacheImpact: "loss",
+  label: "첫 트림",
+  type: "trim",
+} satisfies ScenarioEvent;
+
+const EMPHASIS_EVENTS: ScenarioRequestEventMap = {
+  0: [ACTIVE_EVENT],
+  1: [
+    {
+      cacheImpact: "loss",
+      label: "다음 트림",
+      type: "trim",
+    },
+    {
+      cacheImpact: "neutral",
+      label: "다음 리롤",
+      type: "reroll",
+    },
+  ],
+};
+
 describe("request charts", () => {
   it("턴별 이득·누적·캐시 읽기쓰기 SVG와 TTL 표식을 각각 렌더한다", () => {
     const markup = renderToStaticMarkup(
@@ -61,6 +87,9 @@ describe("request charts", () => {
     expect(markup).toContain("턴별 이득 본 토큰");
     expect(markup).toContain("이득 본 토큰 -375 토큰");
     expect(markup).toContain("이득 본 토큰 +1,350 토큰");
+    expect(markup).toContain("누적 이득");
+    expect(markup).toContain("누적 이득 +975 토큰");
+    expect(markup).not.toContain("누적 순이익");
     expect(markup).toContain("요청별 캐시 읽기 / 캐시 쓰기");
     expect(markup).toContain("두 계열 모두 토큰 단위라 하나의 y축을 공유해요.");
     expect(markup.match(/>TTL</g)).toHaveLength(3);
@@ -107,6 +136,37 @@ describe("request charts", () => {
         /data-event-crosshair="true"[^>]*stroke="var\(--chart-profit-line\)"/g,
       ),
     ).toHaveLength(3);
+  });
+
+  it("활성·같은 종류·다른 종류 마크를 세 단계로 강조한다", () => {
+    const markup = renderToStaticMarkup(
+      createElement(EventLane, {
+        activeEventMark: {
+          chartId: "cumulative-profit",
+          event: ACTIVE_EVENT,
+          eventIndex: 0,
+          requestIndex: 0,
+          requestPosition: 0,
+        },
+        chartId: "cumulative-profit",
+        events: EMPHASIS_EVENTS,
+        onFocusedEventMarkChange: () => undefined,
+        onHoveredEventMarkChange: () => undefined,
+        requests: REQUESTS,
+        visibleEventTypes: new Set<ScenarioEventType>(["reroll", "trim"]),
+      }),
+    );
+
+    expect(markup).toMatch(/data-event-emphasis="active"[^>]*opacity="1"/);
+    expect(markup).toMatch(/data-event-emphasis="related"[^>]*opacity="0.58"/);
+    expect(markup).toMatch(/data-event-emphasis="muted"[^>]*opacity="0.18"/);
+    expect(markup).toContain('transform="scale(1.45)"');
+    expect(markup).toContain(
+      'data-event-ring="ink" fill="none" r="10" stroke="var(--chart-profit-line)"',
+    );
+    expect(markup).toContain(
+      'data-event-ring="surface" fill="none" r="8.25" stroke="#ffffff"',
+    );
   });
 
   it("검증된 역할별 색을 custom property로 한 곳에서 공급한다", () => {

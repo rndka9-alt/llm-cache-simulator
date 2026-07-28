@@ -56,6 +56,9 @@ const X_AXIS_LABEL_Y = PLOT_BOTTOM_Y + 32;
 const EVENT_LANE_Y = PLOT_BOTTOM_Y + 51;
 // 17 viewBox units stay above 24 CSS pixels at the chart's 44rem minimum width.
 const EVENT_MARK_HIT_RADIUS = 17;
+const EVENT_MARK_HIGHLIGHT_SCALE = 1.45;
+const EVENT_MARK_RELATED_OPACITY = 0.58;
+const EVENT_MARK_MUTED_OPACITY = 0.18;
 const Y_TICK_COUNT = 5;
 
 const AXIS_NUMBER_FORMATTER = new Intl.NumberFormat("ko-KR", {
@@ -549,7 +552,7 @@ function matchingActiveEventMarks(
   );
 }
 
-function EventLane({
+export function EventLane({
   activeEventMark,
   chartId,
   events,
@@ -600,14 +603,29 @@ function EventLane({
       {marks.map((mark) => {
         const highlighted =
           activeEventMark !== null && sameEventMark(activeEventMark, mark);
-        const muted =
+        const related =
           activeEventMark !== null &&
-          activeEventMark.event.type !== mark.event.type;
+          activeEventMark.event.type === mark.event.type;
+        const emphasis =
+          activeEventMark === null
+            ? "default"
+            : highlighted
+              ? "active"
+              : related
+                ? "related"
+                : "muted";
+        const opacity =
+          emphasis === "related"
+            ? EVENT_MARK_RELATED_OPACITY
+            : emphasis === "muted"
+              ? EVENT_MARK_MUTED_OPACITY
+              : 1;
         return (
           <g
             aria-label={`${mark.event.label}. ${
               EVENT_EXPLANATIONS[mark.event.type]
             }`}
+            data-event-emphasis={emphasis}
             data-event-highlighted={highlighted ? "true" : undefined}
             data-event-lane-type={mark.event.type}
             key={`${mark.requestIndex}-${mark.event.type}-${mark.eventIndex}`}
@@ -619,7 +637,7 @@ function EventLane({
               });
               onFocusedEventMarkChange(activateMark(mark));
             }}
-            opacity={muted ? 0.24 : 1}
+            opacity={opacity}
             pointerEvents="none"
             role="group"
             tabIndex={0}
@@ -631,9 +649,28 @@ function EventLane({
               r={EVENT_MARK_HIT_RADIUS}
             />
             {highlighted ? (
-              <circle fill="none" r={8} stroke="#ffffff" strokeWidth={2} />
+              <>
+                <circle
+                  data-event-ring="ink"
+                  fill="none"
+                  r={10}
+                  stroke="var(--chart-profit-line)"
+                  strokeWidth={1.5}
+                />
+                <circle
+                  data-event-ring="surface"
+                  fill="none"
+                  r={8.25}
+                  stroke="#ffffff"
+                  strokeWidth={2}
+                />
+              </>
             ) : null}
-            <g transform={highlighted ? "scale(1.18)" : undefined}>
+            <g
+              transform={
+                highlighted ? `scale(${EVENT_MARK_HIGHLIGHT_SCALE})` : undefined
+              }
+            >
               <EventMark
                 color={eventColor(mark.event.cacheImpact)}
                 shape={eventDefinition(mark.event.type).shape}
@@ -1027,7 +1064,7 @@ function PerRequestNetSavingsChart({
 
   return (
     <figure
-      className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5"
+      className="rounded-2xl border border-zinc-200 bg-white p-4"
       style={CHART_COLOR_PROPERTIES}
     >
       <figcaption className="mb-3">
@@ -1169,15 +1206,15 @@ function CumulativeProfitChart({
 
   return (
     <figure
-      className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5"
+      className="rounded-2xl border border-zinc-200 bg-white p-4"
       style={CHART_COLOR_PROPERTIES}
     >
       <figcaption className="mb-3">
         <h4 className="text-sm font-semibold text-zinc-950" id={titleId}>
-          누적 순이익
+          누적 이득
         </h4>
         <p className="mt-1 text-xs text-zinc-500">
-          0선 위는 흑자, 아래는 캐시 비용이 절감분보다 큰 적자예요.
+          0선 위는 이득, 아래는 캐시 비용이 절감분보다 큰 손해예요.
         </p>
       </figcaption>
       <div className="overflow-x-auto">
@@ -1235,7 +1272,7 @@ function CumulativeProfitChart({
           />
           {points.map((point, index) => (
             <circle
-              aria-label={`요청 ${index + 1}, 누적 순이익 ${formatSignedTooltipNumber(
+              aria-label={`요청 ${index + 1}, 누적 이득 ${formatSignedTooltipNumber(
                 point.value,
               )} 토큰`}
               cx={xPosition(index, points.length)}
@@ -1333,7 +1370,7 @@ function ReadWriteChart({
 
   return (
     <figure
-      className="rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5"
+      className="rounded-2xl border border-zinc-200 bg-white p-4"
       style={CHART_COLOR_PROPERTIES}
     >
       <figcaption className="mb-3 flex flex-wrap items-start justify-between gap-3">
@@ -1565,7 +1602,7 @@ export function RequestCharts({
   };
 
   return (
-    <div className="grid gap-4" style={CHART_COLOR_PROPERTIES}>
+    <div className="grid gap-3" style={CHART_COLOR_PROPERTIES}>
       <EventFilterLine
         onToggle={toggleEventType}
         visibleEventTypes={visibleEventTypes}
