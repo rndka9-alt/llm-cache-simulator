@@ -1,8 +1,28 @@
 export {
+  behaviorProfileSchema,
+  DEFAULT_BEHAVIOR_PROFILE,
   stateReadBehaviorSchema,
+  synthesizeScenarioBatch,
   synthesizeScenarios,
   synthesisOptionsSchema,
+  type BehaviorProfile,
+  type ScenarioEvent,
+  type ScenarioEventCacheImpact,
+  type ScenarioEventMap,
+  type ScenarioEventType,
+  type ScenarioRequestEventMap,
   type StateReadBehavior,
+  type SynthesizedScenarioBatch,
   type SynthesizedScenario,
   type SynthesisOptions,
 } from "./synthesize";
+export {
+  assessScenarioPresetAvailability,
+  createPresetScenarioId,
+  DEFAULT_SCENARIO_PRESET,
+  presetIdFromScenarioId,
+  SCENARIO_PRESETS,
+  type RequiredLayoutFeature,
+  type ScenarioPresetAvailability,
+  type ScenarioPreset,
+} from "./presets";

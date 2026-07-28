@@ -11,7 +11,14 @@ import {
   sanitizePreset,
   type SanitizedPresetLayout,
 } from "./preset";
-import { synthesizeScenarios, synthesisOptionsSchema } from "./scenario";
+import {
+  assessScenarioPresetAvailability,
+  createPresetScenarioId,
+  SCENARIO_PRESETS,
+  synthesizeScenarioBatch,
+  synthesisOptionsSchema,
+  type ScenarioEventMap,
+} from "./scenario";
 import type { WorkerRequest, WorkerResponse } from "./worker-contract";
 
 declare const self: DedicatedWorkerGlobalScope;
@@ -55,32 +62,57 @@ async function runRequest(
   if (activeLayout === null) {
     throw new Error("먼저 프리셋 파일을 불러와 주세요.");
   }
-  const options = synthesisOptionsSchema.parse(request.options);
-  const scenarios = synthesizeScenarios(activeLayout, options);
+  const layout = activeLayout;
+  const applicablePresets = SCENARIO_PRESETS.filter(
+    (preset) => assessScenarioPresetAvailability(layout, preset).available,
+  );
   const results: StandaloneReplayResult[] = [];
+  const events: ScenarioEventMap = {};
   postResponse({
-    completedScenarios: 0,
-    totalScenarios: scenarios.length,
+    completedSets: 0,
+    currentSetLabel: applicablePresets[0]?.label ?? null,
+    totalSets: applicablePresets.length,
     type: "progress",
   });
 
   for (
-    let scenarioIndex = 0;
-    scenarioIndex < scenarios.length;
-    scenarioIndex += 1
+    let presetIndex = 0;
+    presetIndex < applicablePresets.length;
+    presetIndex += 1
   ) {
-    const input: StandaloneSimulationInput = {
-      cacheBackendPresets: ["calibrated", "pessimistic", "optimistic"],
-      costModel: COST_MODEL,
-      policies: ["production", "no-cache"],
-      scenarios: [scenarios[scenarioIndex]],
-      schemaVersion: 1,
-    };
-    const scenarioReport = await runStandaloneSimulation(input);
-    results.push(...scenarioReport.results);
+    const preset = applicablePresets[presetIndex];
+    const options = synthesisOptionsSchema.parse({
+      ...preset.options,
+      stateReadBehavior: request.stateReadBehavior,
+    });
+    const synthesized = synthesizeScenarioBatch(layout, options);
+    for (const scenario of synthesized.scenarios) {
+      const scenarioEvents = synthesized.events[scenario.id];
+      if (scenarioEvents === undefined) {
+        throw new Error(`Missing synthesized events for ${scenario.id}.`);
+      }
+      const scenarioId = createPresetScenarioId(preset.id, scenario.id);
+      events[scenarioId] = scenarioEvents;
+      const input: StandaloneSimulationInput = {
+        cacheBackendPresets: ["calibrated", "pessimistic", "optimistic"],
+        costModel: COST_MODEL,
+        policies: ["production"],
+        scenarios: [
+          {
+            ...scenario,
+            id: scenarioId,
+            label: `${preset.label} · ${scenario.label}`,
+          },
+        ],
+        schemaVersion: 1,
+      };
+      const scenarioReport = await runStandaloneSimulation(input);
+      results.push(...scenarioReport.results);
+    }
     postResponse({
-      completedScenarios: scenarioIndex + 1,
-      totalScenarios: scenarios.length,
+      completedSets: presetIndex + 1,
+      currentSetLabel: applicablePresets[presetIndex + 1]?.label ?? null,
+      totalSets: applicablePresets.length,
       type: "progress",
     });
   }
@@ -90,7 +122,7 @@ async function runRequest(
     results,
     schemaVersion: 1,
   };
-  postResponse({ report, type: "complete" });
+  postResponse({ events, report, type: "complete" });
 }
 
 self.addEventListener(

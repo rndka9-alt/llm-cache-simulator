@@ -1,6 +1,6 @@
 import type { StandaloneSimulationReport } from "@simulator";
 import type { SanitizedPresetLayout } from "./preset";
-import type { SynthesisOptions } from "./scenario";
+import type { ScenarioEventMap, StateReadBehavior } from "./scenario";
 
 export interface DecodeWorkerRequest {
   bytes: ArrayBuffer;
@@ -9,7 +9,7 @@ export interface DecodeWorkerRequest {
 }
 
 export interface RunWorkerRequest {
-  options: SynthesisOptions;
+  stateReadBehavior: StateReadBehavior;
   type: "run";
 }
 
@@ -21,12 +21,14 @@ export interface LayoutWorkerResponse {
 }
 
 export interface ProgressWorkerResponse {
-  completedScenarios: number;
-  totalScenarios: number;
+  completedSets: number;
+  currentSetLabel: string | null;
+  totalSets: number;
   type: "progress";
 }
 
 export interface CompleteWorkerResponse {
+  events: ScenarioEventMap;
   report: StandaloneSimulationReport;
   type: "complete";
 }

@@ -34,12 +34,12 @@ describe("browser simulation pipeline", () => {
         readTokenSavingsRate: 0.9,
         writeTokenPremiumRate: 0.25,
       },
-      policies: ["production", "no-cache"],
+      policies: ["production"],
       scenarios,
       schemaVersion: 1,
     });
 
-    expect(report.results).toHaveLength(6);
+    expect(report.results).toHaveLength(3);
     expect(report.results[0].requests[0]).not.toHaveProperty("requestBody");
     expect(layout).not.toHaveProperty("promptTemplate");
   });
