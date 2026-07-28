@@ -68,6 +68,26 @@ export type SanitizedText = z.infer<typeof sanitizedTextSchema>;
 export type SanitizedCard = z.infer<typeof sanitizedCardSchema>;
 export type SanitizedPresetLayout = z.infer<typeof sanitizedPresetLayoutSchema>;
 
+function textReadsState(text: SanitizedText | undefined): boolean {
+  return (text?.stateReadCbsCount ?? 0) > 0;
+}
+
+export function layoutReadsState(layout: SanitizedPresetLayout): boolean {
+  if (layout.format === "template") {
+    return layout.cards.some(
+      (card) =>
+        textReadsState(card.text) ||
+        textReadsState(card.innerFormat) ||
+        textReadsState(card.defaultText),
+    );
+  }
+  return (
+    textReadsState(layout.mainPrompt) ||
+    textReadsState(layout.jailbreak) ||
+    textReadsState(layout.globalNote)
+  );
+}
+
 const VOLATILE_CBS_PATTERN =
   /\{\{[#/]?(?:date|time|datetimeformat|isodate|isotime|unixtime|message_date|message_time|message_idle_duration|idle_duration|random|roll|dice|pick)\b/gi;
 const STATE_READ_CBS_PATTERN =

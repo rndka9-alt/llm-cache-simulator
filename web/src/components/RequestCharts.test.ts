@@ -52,15 +52,16 @@ const EVENTS: ScenarioRequestEventMap = {
 };
 
 describe("request charts", () => {
-  it("턴별 순절감·누적·읽기쓰기 SVG와 TTL 표식을 각각 렌더한다", () => {
+  it("턴별 이득·누적·캐시 읽기쓰기 SVG와 TTL 표식을 각각 렌더한다", () => {
     const markup = renderToStaticMarkup(
       createElement(RequestCharts, { events: EVENTS, requests: REQUESTS }),
     );
 
     expect(markup.match(/role="img"/g)).toHaveLength(3);
-    expect(markup).toContain("턴별 순절감");
-    expect(markup).toContain("순절감 -375 토큰");
-    expect(markup).toContain("순절감 +1,350 토큰");
+    expect(markup).toContain("턴별 이득 본 토큰");
+    expect(markup).toContain("이득 본 토큰 -375 토큰");
+    expect(markup).toContain("이득 본 토큰 +1,350 토큰");
+    expect(markup).toContain("요청별 캐시 읽기 / 캐시 쓰기");
     expect(markup).toContain("두 계열 모두 토큰 단위라 하나의 y축을 공유해요.");
     expect(markup.match(/>TTL</g)).toHaveLength(3);
     expect(markup).not.toContain("stroke-dasharray");
@@ -75,6 +76,37 @@ describe("request charts", () => {
     expect(markup.match(/data-event-lane-type="trim"/g)).toHaveLength(3);
     expect(markup).not.toContain('data-event-lane-type="reroll"');
     expect(markup).toContain("방 전환·복귀");
+  });
+
+  it("이벤트 마크에 설명·키보드 포커스·24px 이상 히트 영역을 제공한다", () => {
+    const markup = renderToStaticMarkup(
+      createElement(RequestCharts, { events: EVENTS, requests: REQUESTS }),
+    );
+
+    expect(
+      markup.match(/대화가 길어져서 오래된 앞부분이 잘렸어요/g),
+    ).toHaveLength(3);
+    expect(markup).not.toMatch(/프리픽스|엔트리|exact|frontier/);
+    expect(
+      markup.match(/data-event-lane-type="trim"[^>]*tabindex="0"/g),
+    ).toHaveLength(3);
+    expect(markup.match(/data-event-hit-area="true"/g)).toHaveLength(3);
+    expect(markup.match(/data-event-hit-area="true"[^>]*r="17"/g)).toHaveLength(
+      3,
+    );
+  });
+
+  it("이벤트 crosshair를 세 차트에 공유하고 기존 잉크 색을 사용한다", () => {
+    const markup = renderToStaticMarkup(
+      createElement(RequestCharts, { events: EVENTS, requests: REQUESTS }),
+    );
+
+    expect(markup.match(/data-event-crosshair="true"/g)).toHaveLength(3);
+    expect(
+      markup.match(
+        /data-event-crosshair="true"[^>]*stroke="var\(--chart-profit-line\)"/g,
+      ),
+    ).toHaveLength(3);
   });
 
   it("검증된 역할별 색을 custom property로 한 곳에서 공급한다", () => {

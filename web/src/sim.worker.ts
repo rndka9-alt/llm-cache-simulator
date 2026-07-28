@@ -1,32 +1,14 @@
 /// <reference lib="webworker" />
 
 import {
-  runStandaloneSimulation,
-  type StandaloneReplayResult,
-  type StandaloneSimulationInput,
-  type StandaloneSimulationReport,
-} from "@simulator";
-import {
   decodeRisup,
   sanitizePreset,
   type SanitizedPresetLayout,
 } from "./preset";
-import {
-  assessScenarioPresetAvailability,
-  createPresetScenarioId,
-  SCENARIO_PRESETS,
-  synthesizeScenarioBatch,
-  synthesisOptionsSchema,
-  type ScenarioEventMap,
-} from "./scenario";
+import { runSimulationVariants } from "./simulation-runner";
 import type { WorkerRequest, WorkerResponse } from "./worker-contract";
 
 declare const self: DedicatedWorkerGlobalScope;
-
-const COST_MODEL = {
-  readTokenSavingsRate: 0.9,
-  writeTokenPremiumRate: 0.25,
-};
 
 let activeLayout: SanitizedPresetLayout | null = null;
 
@@ -62,67 +44,10 @@ async function runRequest(
   if (activeLayout === null) {
     throw new Error("먼저 프리셋 파일을 불러와 주세요.");
   }
-  const layout = activeLayout;
-  const applicablePresets = SCENARIO_PRESETS.filter(
-    (preset) => assessScenarioPresetAvailability(layout, preset).available,
-  );
-  const results: StandaloneReplayResult[] = [];
-  const events: ScenarioEventMap = {};
-  postResponse({
-    completedSets: 0,
-    currentSetLabel: applicablePresets[0]?.label ?? null,
-    totalSets: applicablePresets.length,
-    type: "progress",
+  const variants = await runSimulationVariants(activeLayout, (progress) => {
+    postResponse({ ...progress, type: "progress" });
   });
-
-  for (
-    let presetIndex = 0;
-    presetIndex < applicablePresets.length;
-    presetIndex += 1
-  ) {
-    const preset = applicablePresets[presetIndex];
-    const options = synthesisOptionsSchema.parse({
-      ...preset.options,
-      stateReadBehavior: request.stateReadBehavior,
-    });
-    const synthesized = synthesizeScenarioBatch(layout, options);
-    for (const scenario of synthesized.scenarios) {
-      const scenarioEvents = synthesized.events[scenario.id];
-      if (scenarioEvents === undefined) {
-        throw new Error(`Missing synthesized events for ${scenario.id}.`);
-      }
-      const scenarioId = createPresetScenarioId(preset.id, scenario.id);
-      events[scenarioId] = scenarioEvents;
-      const input: StandaloneSimulationInput = {
-        cacheBackendPresets: ["calibrated", "pessimistic", "optimistic"],
-        costModel: COST_MODEL,
-        policies: ["production"],
-        scenarios: [
-          {
-            ...scenario,
-            id: scenarioId,
-            label: `${preset.label} · ${scenario.label}`,
-          },
-        ],
-        schemaVersion: 1,
-      };
-      const scenarioReport = await runStandaloneSimulation(input);
-      results.push(...scenarioReport.results);
-    }
-    postResponse({
-      completedSets: presetIndex + 1,
-      currentSetLabel: applicablePresets[presetIndex + 1]?.label ?? null,
-      totalSets: applicablePresets.length,
-      type: "progress",
-    });
-  }
-
-  const report: StandaloneSimulationReport = {
-    costModel: COST_MODEL,
-    results,
-    schemaVersion: 1,
-  };
-  postResponse({ events, report, type: "complete" });
+  postResponse({ type: "complete", variants });
 }
 
 self.addEventListener(

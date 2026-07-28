@@ -9,7 +9,6 @@ export interface DecodeWorkerRequest {
 }
 
 export interface RunWorkerRequest {
-  stateReadBehavior: StateReadBehavior;
   type: "run";
 }
 
@@ -21,15 +20,20 @@ export interface LayoutWorkerResponse {
 }
 
 export interface ProgressWorkerResponse {
-  completedSets: number;
-  currentSetLabel: string | null;
-  totalSets: number;
+  completedRuns: number;
+  currentRunLabel: string | null;
+  totalRuns: number;
   type: "progress";
 }
 
-export interface CompleteWorkerResponse {
+export interface SimulationVariantResult {
   events: ScenarioEventMap;
   report: StandaloneSimulationReport;
+  stateReadBehavior: StateReadBehavior;
+}
+
+export interface CompleteWorkerResponse {
+  variants: readonly SimulationVariantResult[];
   type: "complete";
 }
 

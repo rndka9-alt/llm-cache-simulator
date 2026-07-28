@@ -54,6 +54,8 @@ const PLOT_BOTTOM_Y = CHART_HEIGHT - PLOT_BOTTOM;
 const X_TICK_LABEL_Y = PLOT_BOTTOM_Y + 22;
 const X_AXIS_LABEL_Y = PLOT_BOTTOM_Y + 32;
 const EVENT_LANE_Y = PLOT_BOTTOM_Y + 51;
+// 17 viewBox units stay above 24 CSS pixels at the chart's 44rem minimum width.
+const EVENT_MARK_HIT_RADIUS = 17;
 const Y_TICK_COUNT = 5;
 
 const AXIS_NUMBER_FORMATTER = new Intl.NumberFormat("ko-KR", {
@@ -81,6 +83,8 @@ interface ChartTooltipProps {
   title: string;
 }
 
+type ChartId = "cumulative-profit" | "per-request-savings" | "read-write";
+
 type EventShape =
   | "circle"
   | "cross"
@@ -97,6 +101,30 @@ interface EventFilterDefinition {
   label: string;
   shape: EventShape;
   type: ScenarioEventType;
+}
+
+interface ActiveEventMark {
+  chartId: ChartId;
+  event: ScenarioEvent;
+  eventIndex: number;
+  requestIndex: number;
+  requestPosition: number;
+}
+
+interface PositionedEventMark {
+  event: ScenarioEvent;
+  eventIndex: number;
+  requestIndex: number;
+  requestPosition: number;
+  x: number;
+  y: number;
+}
+
+interface EventInteractionProps {
+  activeEventMark: ActiveEventMark | null;
+  chartId: ChartId;
+  onFocusedEventMarkChange: (mark: ActiveEventMark | null) => void;
+  onHoveredEventMarkChange: (mark: ActiveEventMark | null) => void;
 }
 
 const EVENT_FILTER_DEFINITIONS = [
@@ -155,6 +183,26 @@ const EVENT_FILTER_DEFINITIONS = [
     type: "reroll",
   },
 ] satisfies readonly EventFilterDefinition[];
+
+const EVENT_EXPLANATIONS = {
+  "long-idle":
+    "30분 넘게 쉬었어요. 내용은 그대로지만 캐시가 시간이 지나 사라졌어요.",
+  "lore-toggle":
+    "조건부 로어 카드가 들어오거나 빠져 요청의 앞부분과 순서가 바뀌었어요. 저장해둔 캐시와 달라져서 그 지점부터 다시 만들어야 해요.",
+  "memory-update":
+    "메모리 카드의 내용과 분량이 갱신됐어요. 요청의 앞부분이 바뀌어 그 뒤에 저장해둔 캐시를 그대로 쓸 수 없어요.",
+  "mid-edit":
+    "몇 턴 전 응답을 같은 길이의 새 내용으로 고쳤어요. 길이가 같아도 내용이 달라지면 저장해둔 캐시를 쓸 수 없어요.",
+  reroll:
+    "같은 내용으로 곧바로 다시 요청했어요. 요청마다 바뀌는 CBS가 없다면 저장해둔 캐시가 그대로 맞아서 이득이에요.",
+  rollback:
+    "최근 대화를 되돌린 뒤 다시 요청했어요. 앞부분이 달라져 직전 요청에서 저장한 캐시를 그대로 쓰기 어려워요.",
+  "room-change":
+    "다른 대화방으로 옮겼거나 이전 방으로 돌아왔어요. 방마다 컨텍스트가 달라지고, 돌아온 방의 캐시는 TTL 안에 남아 있을 때만 다시 쓸 수 있어요.",
+  trim: "대화가 길어져서 오래된 앞부분이 잘렸어요. 앞이 바뀌면 캐시를 처음부터 다시 만들어야 해요.",
+  "volatile-cbs":
+    "휘발 CBS가 요청마다 새 값으로 바뀌었어요. 그 카드 뒤의 브레이크포인트까지 내용이 달라져 저장해둔 캐시를 쓸 수 없어요.",
+} satisfies Record<ScenarioEventType, string>;
 
 const EVENT_MARK_OFFSETS = [
   { x: 0, y: 0 },
@@ -426,15 +474,110 @@ function eventMarkOffset(eventIndex: number): { x: number; y: number } {
   return offset;
 }
 
+function positionedEventMarks(
+  events: ScenarioRequestEventMap,
+  requests: readonly StandaloneReplayRequestLog[],
+  visibleEventTypes: ReadonlySet<ScenarioEventType>,
+): readonly PositionedEventMark[] {
+  return requests.flatMap((request, requestPosition) => {
+    const visibleEvents = requestEvents(events, request.requestIndex).filter(
+      (event) => visibleEventTypes.has(event.type),
+    );
+    return visibleEvents.map((event, eventIndex) => {
+      const offset = eventMarkOffset(eventIndex);
+      return {
+        event,
+        eventIndex,
+        requestIndex: request.requestIndex,
+        requestPosition,
+        x: xPosition(requestPosition, requests.length) + offset.x,
+        y: EVENT_LANE_Y + offset.y,
+      };
+    });
+  });
+}
+
+function nearestEventMark(
+  event: MouseEvent<SVGRectElement>,
+  marks: readonly PositionedEventMark[],
+): PositionedEventMark | null {
+  const svg = event.currentTarget.ownerSVGElement;
+  if (svg === null) {
+    throw new Error("Event lane interaction requires an owning SVG element.");
+  }
+  const bounds = svg.getBoundingClientRect();
+  const pointerX = ((event.clientX - bounds.left) / bounds.width) * CHART_WIDTH;
+  const pointerY =
+    ((event.clientY - bounds.top) / bounds.height) * CHART_HEIGHT;
+  let nearestMark: PositionedEventMark | null = null;
+  let nearestDistanceSquared = EVENT_MARK_HIT_RADIUS ** 2;
+  marks.forEach((mark) => {
+    const distanceSquared = (pointerX - mark.x) ** 2 + (pointerY - mark.y) ** 2;
+    if (distanceSquared <= nearestDistanceSquared) {
+      nearestMark = mark;
+      nearestDistanceSquared = distanceSquared;
+    }
+  });
+  return nearestMark;
+}
+
+function sameEventMark(
+  activeEventMark: ActiveEventMark,
+  mark: PositionedEventMark,
+): boolean {
+  return (
+    activeEventMark.requestIndex === mark.requestIndex &&
+    activeEventMark.eventIndex === mark.eventIndex &&
+    activeEventMark.event.type === mark.event.type
+  );
+}
+
+function matchingActiveEventMarks(
+  left: ActiveEventMark | null,
+  right: ActiveEventMark | null,
+): boolean {
+  if (left === null || right === null) {
+    return left === right;
+  }
+  return (
+    left.chartId === right.chartId &&
+    left.requestIndex === right.requestIndex &&
+    left.requestPosition === right.requestPosition &&
+    left.eventIndex === right.eventIndex &&
+    left.event.type === right.event.type &&
+    left.event.label === right.event.label
+  );
+}
+
 function EventLane({
+  activeEventMark,
+  chartId,
   events,
+  onFocusedEventMarkChange,
+  onHoveredEventMarkChange,
   requests,
   visibleEventTypes,
 }: {
+  activeEventMark: ActiveEventMark | null;
+  chartId: ChartId;
   events: ScenarioRequestEventMap;
+  onFocusedEventMarkChange: (mark: ActiveEventMark | null) => void;
+  onHoveredEventMarkChange: (mark: ActiveEventMark | null) => void;
   requests: readonly StandaloneReplayRequestLog[];
   visibleEventTypes: ReadonlySet<ScenarioEventType>;
 }) {
+  const marks = positionedEventMarks(events, requests, visibleEventTypes);
+
+  function activateMark(mark: PositionedEventMark): ActiveEventMark {
+    return {
+      chartId,
+      event: mark.event,
+      eventIndex: mark.eventIndex,
+      requestIndex: mark.requestIndex,
+      requestPosition: mark.requestPosition,
+    };
+  }
+
   return (
     <g aria-label="이벤트 레인">
       <line
@@ -454,30 +597,66 @@ function EventLane({
       >
         이벤트
       </text>
-      {requests.flatMap((request, requestPosition) => {
-        const visibleEvents = requestEvents(
-          events,
-          request.requestIndex,
-        ).filter((event) => visibleEventTypes.has(event.type));
-        return visibleEvents.map((event, eventIndex) => {
-          const offset = eventMarkOffset(eventIndex);
-          return (
-            <g
-              data-event-lane-type={event.type}
-              key={`${request.requestIndex}-${event.type}-${eventIndex}`}
-              transform={`translate(${
-                xPosition(requestPosition, requests.length) + offset.x
-              } ${EVENT_LANE_Y + offset.y})`}
-            >
-              <title>{event.label}</title>
+      {marks.map((mark) => {
+        const highlighted =
+          activeEventMark !== null && sameEventMark(activeEventMark, mark);
+        const muted =
+          activeEventMark !== null &&
+          activeEventMark.event.type !== mark.event.type;
+        return (
+          <g
+            aria-label={`${mark.event.label}. ${
+              EVENT_EXPLANATIONS[mark.event.type]
+            }`}
+            data-event-highlighted={highlighted ? "true" : undefined}
+            data-event-lane-type={mark.event.type}
+            key={`${mark.requestIndex}-${mark.event.type}-${mark.eventIndex}`}
+            onBlur={() => onFocusedEventMarkChange(null)}
+            onFocus={(event) => {
+              event.currentTarget.scrollIntoView({
+                block: "nearest",
+                inline: "nearest",
+              });
+              onFocusedEventMarkChange(activateMark(mark));
+            }}
+            opacity={muted ? 0.24 : 1}
+            pointerEvents="none"
+            role="group"
+            tabIndex={0}
+            transform={`translate(${mark.x} ${mark.y})`}
+          >
+            <circle
+              data-event-hit-area="true"
+              fill="transparent"
+              r={EVENT_MARK_HIT_RADIUS}
+            />
+            {highlighted ? (
+              <circle fill="none" r={8} stroke="#ffffff" strokeWidth={2} />
+            ) : null}
+            <g transform={highlighted ? "scale(1.18)" : undefined}>
               <EventMark
-                color={eventColor(event.cacheImpact)}
-                shape={eventDefinition(event.type).shape}
+                color={eventColor(mark.event.cacheImpact)}
+                shape={eventDefinition(mark.event.type).shape}
               />
             </g>
-          );
-        });
+          </g>
+        );
       })}
+      <rect
+        aria-hidden="true"
+        fill="transparent"
+        height={EVENT_MARK_HIT_RADIUS * 2 + 16}
+        onMouseLeave={() => onHoveredEventMarkChange(null)}
+        onMouseMove={(event) => {
+          const nearestMark = nearestEventMark(event, marks);
+          onHoveredEventMarkChange(
+            nearestMark === null ? null : activateMark(nearestMark),
+          );
+        }}
+        width={CHART_WIDTH}
+        x={0}
+        y={EVENT_LANE_Y - EVENT_MARK_HIT_RADIUS - 8}
+      />
     </g>
   );
 }
@@ -604,7 +783,7 @@ function ChartTooltip({ lines, pointX, title }: ChartTooltipProps) {
   );
   const tooltipY = PLOT_TOP + 8;
   return (
-    <g pointerEvents="none">
+    <g pointerEvents="none" role="tooltip">
       <rect
         fill="#ffffff"
         height={height}
@@ -654,6 +833,117 @@ function ChartTooltip({ lines, pointX, title }: ChartTooltipProps) {
         </g>
       ))}
     </g>
+  );
+}
+
+function wrapTooltipText(
+  text: string,
+  maximumCharacters: number,
+): readonly string[] {
+  const lines: string[] = [];
+  let currentLine = "";
+  text.split(" ").forEach((word) => {
+    const candidate = currentLine === "" ? word : `${currentLine} ${word}`;
+    if (candidate.length <= maximumCharacters) {
+      currentLine = candidate;
+      return;
+    }
+    if (currentLine !== "") {
+      lines.push(currentLine);
+    }
+    currentLine = word;
+  });
+  if (currentLine !== "") {
+    lines.push(currentLine);
+  }
+  return lines;
+}
+
+function EventTooltip({
+  activeEventMark,
+  pointCount,
+}: {
+  activeEventMark: ActiveEventMark;
+  pointCount: number;
+}) {
+  const width = 400;
+  const descriptionLines = wrapTooltipText(
+    EVENT_EXPLANATIONS[activeEventMark.event.type],
+    34,
+  );
+  const height = 45 + descriptionLines.length * 18;
+  const pointX = xPosition(activeEventMark.requestPosition, pointCount);
+  const tooltipX = Math.max(
+    PLOT_LEFT,
+    Math.min(pointX + 14, CHART_WIDTH - PLOT_RIGHT - width),
+  );
+  const tooltipY = PLOT_TOP + 8;
+  return (
+    <g pointerEvents="none" role="tooltip">
+      <rect
+        fill="#ffffff"
+        height={height}
+        rx={8}
+        stroke="var(--chart-axis)"
+        width={width}
+        x={tooltipX}
+        y={tooltipY}
+      />
+      <text
+        fill="var(--chart-profit-line)"
+        fontSize={11}
+        fontWeight={600}
+        x={tooltipX + 12}
+        y={tooltipY + 19}
+      >
+        {activeEventMark.event.label}
+        <tspan fill="var(--chart-label)" fontWeight={400}>
+          {` · 요청 #${activeEventMark.requestIndex + 1}`}
+        </tspan>
+      </text>
+      <text
+        fill="var(--chart-secondary-text)"
+        fontSize={11}
+        x={tooltipX + 12}
+        y={tooltipY + 41}
+      >
+        {descriptionLines.map((line, index) => (
+          <tspan
+            dy={index === 0 ? 0 : 18}
+            key={`${line}-${index}`}
+            x={tooltipX + 12}
+          >
+            {line}
+          </tspan>
+        ))}
+      </text>
+    </g>
+  );
+}
+
+function EventCrosshair({
+  activeEventMark,
+  pointCount,
+}: {
+  activeEventMark: ActiveEventMark | null;
+  pointCount: number;
+}) {
+  const crosshairX =
+    activeEventMark === null
+      ? PLOT_LEFT
+      : xPosition(activeEventMark.requestPosition, pointCount);
+  return (
+    <line
+      data-event-crosshair="true"
+      opacity={activeEventMark === null ? 0 : 0.42}
+      pointerEvents="none"
+      stroke="var(--chart-profit-line)"
+      strokeWidth={1}
+      x1={crosshairX}
+      x2={crosshairX}
+      y1={PLOT_TOP}
+      y2={EVENT_LANE_Y + 12}
+    />
   );
 }
 
@@ -711,10 +1001,14 @@ function requestBarWidth(pointCount: number): number {
 }
 
 function PerRequestNetSavingsChart({
+  activeEventMark,
+  chartId,
   events,
+  onFocusedEventMarkChange,
+  onHoveredEventMarkChange,
   requests,
   visibleEventTypes,
-}: {
+}: EventInteractionProps & {
   events: ScenarioRequestEventMap;
   requests: readonly StandaloneReplayRequestLog[];
   visibleEventTypes: ReadonlySet<ScenarioEventType>;
@@ -738,11 +1032,11 @@ function PerRequestNetSavingsChart({
     >
       <figcaption className="mb-3">
         <h4 className="text-sm font-semibold text-zinc-950" id={titleId}>
-          턴별 순절감
+          턴별 이득 본 토큰
         </h4>
         <p className="mt-1 text-xs text-zinc-500">
-          각 요청의 순절감이에요. 0선 위는 절감, 아래는 캐시 비용이 더 큰
-          구간이에요.
+          각 요청에서 이득 본 토큰이에요. 0선 위는 이득, 아래는 캐시 쓰기 비용이
+          더 큰 손해예요.
         </p>
       </figcaption>
       <div className="overflow-x-auto">
@@ -770,7 +1064,7 @@ function PerRequestNetSavingsChart({
             const valueY = yPosition(request.netSavedTokens, minimum, maximum);
             return (
               <rect
-                aria-label={`요청 ${index + 1}, 순절감 ${formatSignedTooltipNumber(
+                aria-label={`요청 ${index + 1}, 이득 본 토큰 ${formatSignedTooltipNumber(
                   request.netSavedTokens,
                 )} 토큰`}
                 fill={
@@ -792,8 +1086,16 @@ function PerRequestNetSavingsChart({
               />
             );
           })}
+          <EventCrosshair
+            activeEventMark={activeEventMark}
+            pointCount={requests.length}
+          />
           <EventLane
+            activeEventMark={activeEventMark}
+            chartId={chartId}
             events={events}
+            onFocusedEventMarkChange={onFocusedEventMarkChange}
+            onHoveredEventMarkChange={onHoveredEventMarkChange}
             requests={requests}
             visibleEventTypes={visibleEventTypes}
           />
@@ -802,7 +1104,9 @@ function PerRequestNetSavingsChart({
             pointCount={requests.length}
             setActiveIndex={setActiveIndex}
           >
-            {activeRequest === null || activeIndex === null ? null : (
+            {activeEventMark !== null ||
+            activeRequest === null ||
+            activeIndex === null ? null : (
               <ChartTooltip
                 lines={[
                   {
@@ -820,6 +1124,12 @@ function PerRequestNetSavingsChart({
               />
             )}
           </InteractiveLayer>
+          {activeEventMark?.chartId === chartId ? (
+            <EventTooltip
+              activeEventMark={activeEventMark}
+              pointCount={requests.length}
+            />
+          ) : null}
         </svg>
       </div>
     </figure>
@@ -827,10 +1137,14 @@ function PerRequestNetSavingsChart({
 }
 
 function CumulativeProfitChart({
+  activeEventMark,
+  chartId,
   events,
+  onFocusedEventMarkChange,
+  onHoveredEventMarkChange,
   requests,
   visibleEventTypes,
-}: {
+}: EventInteractionProps & {
   events: ScenarioRequestEventMap;
   requests: readonly StandaloneReplayRequestLog[];
   visibleEventTypes: ReadonlySet<ScenarioEventType>;
@@ -937,8 +1251,16 @@ function CumulativeProfitChart({
               tabIndex={0}
             />
           ))}
+          <EventCrosshair
+            activeEventMark={activeEventMark}
+            pointCount={points.length}
+          />
           <EventLane
+            activeEventMark={activeEventMark}
+            chartId={chartId}
             events={events}
+            onFocusedEventMarkChange={onFocusedEventMarkChange}
+            onHoveredEventMarkChange={onHoveredEventMarkChange}
             requests={requests}
             visibleEventTypes={visibleEventTypes}
           />
@@ -947,7 +1269,9 @@ function CumulativeProfitChart({
             pointCount={points.length}
             setActiveIndex={setActiveIndex}
           >
-            {activePoint === null || activeIndex === null ? null : (
+            {activeEventMark !== null ||
+            activePoint === null ||
+            activeIndex === null ? null : (
               <ChartTooltip
                 lines={[
                   {
@@ -971,6 +1295,12 @@ function CumulativeProfitChart({
               />
             )}
           </InteractiveLayer>
+          {activeEventMark?.chartId === chartId ? (
+            <EventTooltip
+              activeEventMark={activeEventMark}
+              pointCount={points.length}
+            />
+          ) : null}
         </svg>
       </div>
     </figure>
@@ -978,10 +1308,14 @@ function CumulativeProfitChart({
 }
 
 function ReadWriteChart({
+  activeEventMark,
+  chartId,
   events,
+  onFocusedEventMarkChange,
+  onHoveredEventMarkChange,
   requests,
   visibleEventTypes,
-}: {
+}: EventInteractionProps & {
   events: ScenarioRequestEventMap;
   requests: readonly StandaloneReplayRequestLog[];
   visibleEventTypes: ReadonlySet<ScenarioEventType>;
@@ -1005,7 +1339,7 @@ function ReadWriteChart({
       <figcaption className="mb-3 flex flex-wrap items-start justify-between gap-3">
         <div>
           <h4 className="text-sm font-semibold text-zinc-950" id={titleId}>
-            요청별 읽기 / 쓰기
+            요청별 캐시 읽기 / 캐시 쓰기
           </h4>
           <p className="mt-1 text-xs text-zinc-500">
             두 계열 모두 토큰 단위라 하나의 y축을 공유해요.
@@ -1020,14 +1354,14 @@ function ReadWriteChart({
               className="h-2.5 w-2.5 rounded-full"
               style={{ backgroundColor: "var(--chart-read)" }}
             />
-            읽기
+            캐시 읽기
           </span>
           <span className="inline-flex items-center gap-2">
             <span
               className="h-2.5 w-2.5"
               style={{ backgroundColor: "var(--chart-write)" }}
             />
-            쓰기
+            캐시 쓰기
           </span>
         </div>
       </figcaption>
@@ -1061,7 +1395,7 @@ function ReadWriteChart({
           {requests.map((request, index) => (
             <g key={request.requestIndex}>
               <circle
-                aria-label={`요청 ${index + 1}, 읽기 ${formatTooltipNumber(
+                aria-label={`요청 ${index + 1}, 캐시 읽기 ${formatTooltipNumber(
                   request.readTokens,
                 )} 토큰`}
                 cx={xPosition(index, requests.length)}
@@ -1076,7 +1410,7 @@ function ReadWriteChart({
                 tabIndex={0}
               />
               <rect
-                aria-label={`요청 ${index + 1}, 쓰기 ${formatTooltipNumber(
+                aria-label={`요청 ${index + 1}, 캐시 쓰기 ${formatTooltipNumber(
                   request.writeTokens,
                 )} 토큰`}
                 fill="var(--chart-write)"
@@ -1093,8 +1427,16 @@ function ReadWriteChart({
               />
             </g>
           ))}
+          <EventCrosshair
+            activeEventMark={activeEventMark}
+            pointCount={requests.length}
+          />
           <EventLane
+            activeEventMark={activeEventMark}
+            chartId={chartId}
             events={events}
+            onFocusedEventMarkChange={onFocusedEventMarkChange}
+            onHoveredEventMarkChange={onHoveredEventMarkChange}
             requests={requests}
             visibleEventTypes={visibleEventTypes}
           />
@@ -1103,11 +1445,13 @@ function ReadWriteChart({
             pointCount={requests.length}
             setActiveIndex={setActiveIndex}
           >
-            {activeRequest === null || activeIndex === null ? null : (
+            {activeEventMark !== null ||
+            activeRequest === null ||
+            activeIndex === null ? null : (
               <ChartTooltip
                 lines={[
                   {
-                    label: "읽기",
+                    label: "캐시 읽기",
                     mark: (
                       <circle cx={4} cy={0} fill="var(--chart-read)" r={4} />
                     ),
@@ -1116,7 +1460,7 @@ function ReadWriteChart({
                     )} 토큰`,
                   },
                   {
-                    label: "쓰기",
+                    label: "캐시 쓰기",
                     mark: (
                       <rect
                         fill="var(--chart-write)"
@@ -1139,6 +1483,12 @@ function ReadWriteChart({
               />
             )}
           </InteractiveLayer>
+          {activeEventMark?.chartId === chartId ? (
+            <EventTooltip
+              activeEventMark={activeEventMark}
+              pointCount={requests.length}
+            />
+          ) : null}
         </svg>
       </div>
     </figure>
@@ -1160,11 +1510,49 @@ export function RequestCharts({
         ).map((definition) => definition.type),
       ),
   );
+  const [hoveredEventMark, setHoveredEventMark] =
+    useState<ActiveEventMark | null>(null);
+  const [focusedEventMark, setFocusedEventMark] =
+    useState<ActiveEventMark | null>(null);
+  const candidateEventMark = focusedEventMark ?? hoveredEventMark;
+  const candidateRequest =
+    candidateEventMark === null
+      ? undefined
+      : requests[candidateEventMark.requestPosition];
+  const currentCandidateEvent =
+    candidateEventMark === null || candidateRequest === undefined
+      ? undefined
+      : requestEvents(events, candidateRequest.requestIndex).filter((event) =>
+          visibleEventTypes.has(event.type),
+        )[candidateEventMark.eventIndex];
+  const activeEventMark =
+    candidateEventMark !== null &&
+    candidateRequest !== undefined &&
+    currentCandidateEvent !== undefined &&
+    candidateRequest.requestIndex === candidateEventMark.requestIndex &&
+    currentCandidateEvent.type === candidateEventMark.event.type &&
+    currentCandidateEvent.label === candidateEventMark.event.label
+      ? candidateEventMark
+      : null;
   if (requests.length === 0) {
     return null;
   }
 
+  const changeHoveredEventMark = (mark: ActiveEventMark | null): void => {
+    setHoveredEventMark((currentMark) =>
+      matchingActiveEventMarks(currentMark, mark) ? currentMark : mark,
+    );
+  };
+
+  const changeFocusedEventMark = (mark: ActiveEventMark | null): void => {
+    setFocusedEventMark((currentMark) =>
+      matchingActiveEventMarks(currentMark, mark) ? currentMark : mark,
+    );
+  };
+
   const toggleEventType = (type: ScenarioEventType): void => {
+    changeHoveredEventMark(null);
+    changeFocusedEventMark(null);
     setVisibleEventTypes((currentTypes) => {
       const nextTypes = new Set(currentTypes);
       if (nextTypes.has(type)) {
@@ -1183,17 +1571,29 @@ export function RequestCharts({
         visibleEventTypes={visibleEventTypes}
       />
       <PerRequestNetSavingsChart
+        activeEventMark={activeEventMark}
+        chartId="per-request-savings"
         events={events}
+        onFocusedEventMarkChange={changeFocusedEventMark}
+        onHoveredEventMarkChange={changeHoveredEventMark}
         requests={requests}
         visibleEventTypes={visibleEventTypes}
       />
       <CumulativeProfitChart
+        activeEventMark={activeEventMark}
+        chartId="cumulative-profit"
         events={events}
+        onFocusedEventMarkChange={changeFocusedEventMark}
+        onHoveredEventMarkChange={changeHoveredEventMark}
         requests={requests}
         visibleEventTypes={visibleEventTypes}
       />
       <ReadWriteChart
+        activeEventMark={activeEventMark}
+        chartId="read-write"
         events={events}
+        onFocusedEventMarkChange={changeFocusedEventMark}
+        onHoveredEventMarkChange={changeHoveredEventMark}
         requests={requests}
         visibleEventTypes={visibleEventTypes}
       />

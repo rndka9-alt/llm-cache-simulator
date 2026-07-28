@@ -12,12 +12,13 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
-import { RequestCharts } from "./components";
+import { RequestCharts, Tooltip } from "./components";
 import type {
   SanitizedCard,
   SanitizedPresetLayout,
   SanitizedText,
 } from "./preset";
+import { layoutReadsState } from "./preset";
 import {
   assessScenarioPresetAvailability,
   presetIdFromScenarioId,
@@ -26,15 +27,19 @@ import {
   type ScenarioRequestEventMap,
   type StateReadBehavior,
 } from "./scenario";
-import type { WorkerRequest, WorkerResponse } from "./worker-contract";
+import type {
+  SimulationVariantResult,
+  WorkerRequest,
+  WorkerResponse,
+} from "./worker-contract";
 
 type AppStatus =
   "idle" | "decoding" | "ready" | "running" | "complete" | "error";
 
 interface ProgressState {
-  completedSets: number;
-  currentSetLabel: string | null;
-  totalSets: number;
+  completedRuns: number;
+  currentRunLabel: string | null;
+  totalRuns: number;
 }
 
 interface ScoreMetrics {
@@ -44,7 +49,7 @@ interface ScoreMetrics {
   writeTokens: number;
 }
 
-interface ScenarioBandRow {
+interface ScenarioEfficiencyRow {
   calibrated: ScoreMetrics;
   calibratedResults: readonly StandaloneReplayResult[];
   description: string;
@@ -52,6 +57,13 @@ interface ScenarioBandRow {
   label: string;
   optimistic: ScoreMetrics;
   pessimistic: ScoreMetrics;
+}
+
+type CacheBackendAssumption = "calibrated" | "optimistic" | "pessimistic";
+
+interface BackendCondition {
+  label: string;
+  tooltip: string;
 }
 
 interface LayoutRow {
@@ -69,6 +81,32 @@ const RATE_FORMATTER = new Intl.NumberFormat("ko-KR", {
   maximumFractionDigits: 1,
   minimumFractionDigits: 1,
 });
+const BACKEND_CONDITIONS: Record<CacheBackendAssumption, BackendCondition> = {
+  calibrated: {
+    label: "30분 만료 · 읽으면 연장",
+    tooltip:
+      "실측으로 확인된 조건이에요. 캐시는 30분 뒤 만료되지만 읽을 때마다 시간이 연장되고, 슬롯은 대화별로 분리돼요.",
+  },
+  optimistic: {
+    label: "만료 없음",
+    tooltip: "캐시가 만료되지 않고, 슬롯은 대화별로 분리된다고 가정해요.",
+  },
+  pessimistic: {
+    label: "30분 만료 · 연장 없음",
+    tooltip:
+      "캐시는 30분 뒤 만료되고 읽어도 시간이 연장되지 않으며, 슬롯은 다른 대화와 함께 써서 서로 경쟁해요.",
+  },
+};
+const METRIC_TOOLTIPS = {
+  breakpoint:
+    "여기까지의 내용을 캐시에 저장하도록 표시하는 지점이에요. 다음 요청에서 이 지점까지가 똑같으면 그만큼 다시 읽지 않아도 돼요.",
+  inputTokens: "각 요청에 들어간 토큰을 모두 더한 값이에요.",
+  netSavedTokens:
+    "캐시를 쓰지 않고 그대로 보냈을 때와 비교해 아낀 토큰 양이에요.",
+  readTokens: "저장해둔 캐시에서 다시 불러온 토큰 양이에요.",
+  requestInputTokens: "이 요청에 들어간 전체 토큰 양이에요.",
+  writeTokens: "새로 캐시에 저장한 토큰 양이에요.",
+};
 
 function formatNumber(value: number): string {
   return NUMBER_FORMATTER.format(value);
@@ -95,26 +133,6 @@ function cardCharacters(card: SanitizedCard): number {
     textLength(card.text) +
     textLength(card.innerFormat) +
     textLength(card.defaultText)
-  );
-}
-
-function textReadsState(text: SanitizedText | undefined): boolean {
-  return (text?.stateReadCbsCount ?? 0) > 0;
-}
-
-function layoutReadsState(layout: SanitizedPresetLayout): boolean {
-  if (layout.format === "template") {
-    return layout.cards.some(
-      (card) =>
-        textReadsState(card.text) ||
-        textReadsState(card.innerFormat) ||
-        textReadsState(card.defaultText),
-    );
-  }
-  return (
-    textReadsState(layout.mainPrompt) ||
-    textReadsState(layout.jailbreak) ||
-    textReadsState(layout.globalNote)
   );
 }
 
@@ -189,9 +207,9 @@ function layoutRows(layout: SanitizedPresetLayout): LayoutRow[] {
     : legacyLayoutRows(layout);
 }
 
-function createScenarioBandRows(
+function createScenarioEfficiencyRows(
   report: StandaloneSimulationReport,
-): ScenarioBandRow[] {
+): ScenarioEfficiencyRow[] {
   const resultsByPreset = new Map<string, StandaloneReplayResult[]>();
   report.results.forEach((result) => {
     if (result.policyName !== "production") {
@@ -262,7 +280,7 @@ function isSupportedFile(file: File): boolean {
 }
 
 function scenarioRateDomain(
-  rows: readonly ScenarioBandRow[],
+  rows: readonly ScenarioEfficiencyRow[],
 ): readonly [number, number] {
   const rates = rows.flatMap((row) => [
     savingRate(row.pessimistic),
@@ -277,7 +295,7 @@ function scenarioRateDomain(
   return [minimum, maximum];
 }
 
-function bandPosition(rate: number, domain: readonly [number, number]): number {
+function ratePosition(rate: number, domain: readonly [number, number]): number {
   return ((rate - domain[0]) / (domain[1] - domain[0])) * 100;
 }
 
@@ -310,6 +328,66 @@ function requireScenarioEvents(
   return scenarioEvents;
 }
 
+function requireSimulationVariant(
+  variants: readonly SimulationVariantResult[],
+  stateReadBehavior: StateReadBehavior,
+): SimulationVariantResult {
+  const variant = variants.find(
+    (candidate) => candidate.stateReadBehavior === stateReadBehavior,
+  );
+  if (variant === undefined) {
+    throw new Error(`Missing ${stateReadBehavior} simulation results.`);
+  }
+  return variant;
+}
+
+function BackendConditionLabel({
+  backend,
+  placement = "top",
+}: {
+  backend: CacheBackendAssumption;
+  placement?: "bottom" | "top";
+}) {
+  const condition = BACKEND_CONDITIONS[backend];
+  return (
+    <Tooltip content={condition.tooltip} placement={placement}>
+      {(tooltipId) => (
+        <span
+          aria-describedby={tooltipId}
+          className="cursor-help underline decoration-zinc-300 decoration-dotted underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+          tabIndex={0}
+        >
+          {condition.label}
+        </span>
+      )}
+    </Tooltip>
+  );
+}
+
+function MetricLabel({
+  label,
+  placement = "top",
+  tooltip,
+}: {
+  label: string;
+  placement?: "bottom" | "top";
+  tooltip: string;
+}) {
+  return (
+    <Tooltip content={tooltip} placement={placement}>
+      {(tooltipId) => (
+        <span
+          aria-describedby={tooltipId}
+          className="cursor-help underline decoration-zinc-300 decoration-dotted underline-offset-4 outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
+          tabIndex={0}
+        >
+          {label}
+        </span>
+      )}
+    </Tooltip>
+  );
+}
+
 export function App() {
   const workerReference = useRef<Worker | null>(null);
   const fileGeneration = useRef(0);
@@ -320,15 +398,15 @@ export function App() {
   const [fileName, setFileName] = useState<string | null>(null);
   const [layout, setLayout] = useState<SanitizedPresetLayout | null>(null);
   const [progress, setProgress] = useState<ProgressState>({
-    completedSets: 0,
-    currentSetLabel: null,
-    totalSets: 0,
+    completedRuns: 0,
+    currentRunLabel: null,
+    totalRuns: 0,
   });
-  const [report, setReport] = useState<StandaloneSimulationReport | null>(null);
-  const [scenarioEvents, setScenarioEvents] = useState<ScenarioEventMap>({});
+  const [simulationVariants, setSimulationVariants] = useState<
+    readonly SimulationVariantResult[] | null
+  >(null);
   const [stateReadBehavior, setStateReadBehavior] =
     useState<StateReadBehavior>("per-turn");
-  const [requiresRerun, setRequiresRerun] = useState(false);
   const [selectedScenarioPresetId, setSelectedScenarioPresetId] = useState<
     string | null
   >(null);
@@ -347,15 +425,14 @@ export function App() {
       }
       if (response.type === "progress") {
         setProgress({
-          completedSets: response.completedSets,
-          currentSetLabel: response.currentSetLabel,
-          totalSets: response.totalSets,
+          completedRuns: response.completedRuns,
+          currentRunLabel: response.currentRunLabel,
+          totalRuns: response.totalRuns,
         });
         return;
       }
       if (response.type === "complete") {
-        setReport(response.report);
-        setScenarioEvents(response.events);
+        setSimulationVariants(response.variants);
         setSelectedScenarioPresetId(null);
         if (runStartedAtReference.current !== null) {
           setElapsedMilliseconds(
@@ -403,10 +480,8 @@ export function App() {
         replaceWorker();
         setFileName(null);
         setLayout(null);
-        setReport(null);
-        setScenarioEvents({});
+        setSimulationVariants(null);
         setElapsedMilliseconds(null);
-        setRequiresRerun(false);
         setErrorMessage("프리셋 파일은 한 번에 하나만 넣어 주세요.");
         setStatus("error");
         return;
@@ -416,10 +491,8 @@ export function App() {
         replaceWorker();
         setFileName(file.name);
         setLayout(null);
-        setReport(null);
-        setScenarioEvents({});
+        setSimulationVariants(null);
         setElapsedMilliseconds(null);
-        setRequiresRerun(false);
         setErrorMessage(".risup 또는 .risupreset 파일만 사용할 수 있어요.");
         setStatus("error");
         return;
@@ -428,13 +501,11 @@ export function App() {
       const worker = replaceWorker();
       setFileName(file.name);
       setLayout(null);
-      setReport(null);
-      setScenarioEvents({});
+      setSimulationVariants(null);
       setStateReadBehavior("per-turn");
       setElapsedMilliseconds(null);
-      setRequiresRerun(false);
       setErrorMessage(null);
-      setProgress({ completedSets: 0, currentSetLabel: null, totalSets: 0 });
+      setProgress({ completedRuns: 0, currentRunLabel: null, totalRuns: 0 });
       setStatus("decoding");
       let bytes: ArrayBuffer;
       try {
@@ -492,15 +563,13 @@ export function App() {
       return;
     }
     setErrorMessage(null);
-    setReport(null);
-    setScenarioEvents({});
+    setSimulationVariants(null);
     setSelectedScenarioPresetId(null);
     setElapsedMilliseconds(null);
-    setRequiresRerun(false);
-    setProgress({ completedSets: 0, currentSetLabel: null, totalSets: 0 });
+    setProgress({ completedRuns: 0, currentRunLabel: null, totalRuns: 0 });
     setStatus("running");
     runStartedAtReference.current = performance.now();
-    const request: WorkerRequest = { stateReadBehavior, type: "run" };
+    const request: WorkerRequest = { type: "run" };
     workerReference.current.postMessage(request);
   };
 
@@ -508,25 +577,12 @@ export function App() {
     if (nextBehavior === stateReadBehavior) {
       return;
     }
-    const hadReport = report !== null;
     setStateReadBehavior(nextBehavior);
-    if (hadReport) {
-      setReport(null);
-      setScenarioEvents({});
-      setSelectedScenarioPresetId(null);
-      setElapsedMilliseconds(null);
-      setRequiresRerun(true);
-      setStatus("ready");
-    }
   };
 
   const rows = useMemo(
     () => (layout === null ? [] : layoutRows(layout)),
     [layout],
-  );
-  const scoreboardRows = useMemo(
-    () => (report === null ? [] : createScenarioBandRows(report)),
-    [report],
   );
   const scenarioPresetAvailability = useMemo(
     () =>
@@ -537,6 +593,20 @@ export function App() {
             preset,
           })),
     [layout],
+  );
+  const hasStateReadCbs = layout !== null && layoutReadsState(layout);
+  const selectedSimulationVariant =
+    simulationVariants === null
+      ? null
+      : requireSimulationVariant(
+          simulationVariants,
+          hasStateReadCbs ? stateReadBehavior : "per-turn",
+        );
+  const report = selectedSimulationVariant?.report ?? null;
+  const scenarioEvents = selectedSimulationVariant?.events ?? {};
+  const scoreboardRows = useMemo(
+    () => (report === null ? [] : createScenarioEfficiencyRows(report)),
+    [report],
   );
   const selectedScenarioRow =
     scoreboardRows.find((row) => row.id === selectedScenarioPresetId) ??
@@ -550,16 +620,15 @@ export function App() {
     (total, row) => total + row.calibrated.inputTokens,
     0,
   );
-  const availableSetCount = scenarioPresetAvailability.filter(
+  const availablePatternCount = scenarioPresetAvailability.filter(
     (availability) => availability.available,
   ).length;
-  const hasStateReadCbs = layout !== null && layoutReadsState(layout);
   const rateDomain = scenarioRateDomain(scoreboardRows);
-  const zeroPosition = bandPosition(0, rateDomain);
+  const zeroPosition = ratePosition(0, rateDomain);
   const progressPercent =
-    progress.totalSets === 0
+    progress.totalRuns === 0
       ? 0
-      : (progress.completedSets / progress.totalSets) * 100;
+      : (progress.completedRuns / progress.totalRuns) * 100;
 
   return (
     <main className="mx-auto min-h-screen max-w-6xl px-5 py-12 sm:px-8 sm:py-16">
@@ -708,14 +777,13 @@ export function App() {
               id="parameters-heading"
               className="mt-2 text-xl font-semibold tracking-tight text-zinc-950"
             >
-              진단 세트
+              사용 패턴
             </h2>
             <p className="mt-3 text-sm leading-6 text-zinc-600">
-              아래 세트를 한 번에 실행해 비교해요. 프리셋에 필요한 카드가 없는
-              세트는 중립적인 “해당 없음”으로 남기고 계산에서 제외해요.
+              아래 사용 패턴을 한 번에 실행해 비교해요. 프리셋에 필요한 카드가
+              없는 사용 패턴은 “해당 없음”으로 남기고 계산에서 제외해요.
             </p>
             <fieldset
-              aria-describedby="state-read-description"
               className="mt-5 rounded-xl border border-zinc-200 bg-white px-4 py-4"
               disabled={!hasStateReadCbs || status === "running"}
             >
@@ -724,54 +792,61 @@ export function App() {
               </legend>
               <div className="flex flex-wrap items-center gap-3">
                 <div className="inline-flex rounded-lg bg-zinc-100 p-1">
-                  <label
-                    className={`flex min-h-10 cursor-pointer items-center rounded-md px-3 text-xs font-medium transition ${
-                      hasStateReadCbs && stateReadBehavior === "per-turn"
-                        ? "bg-white text-zinc-950 shadow-sm"
-                        : "text-zinc-500"
-                    }`}
+                  <Tooltip
+                    content="변수 값이 매턴 바뀌어 캐시가 자주 깨지는 환경을 가정합니다"
+                    placement="bottom"
                   >
-                    <input
-                      checked={stateReadBehavior === "per-turn"}
-                      className="sr-only"
-                      name="state-read-behavior"
-                      onChange={() => changeStateReadBehavior("per-turn")}
-                      type="radio"
-                    />
-                    비관 · 매턴 변동
-                  </label>
-                  <label
-                    className={`flex min-h-10 cursor-pointer items-center rounded-md px-3 text-xs font-medium transition ${
-                      hasStateReadCbs && stateReadBehavior === "fixed"
-                        ? "bg-white text-zinc-950 shadow-sm"
-                        : "text-zinc-500"
-                    }`}
+                    {(tooltipId) => (
+                      <label
+                        className={`flex min-h-10 cursor-pointer items-center rounded-md px-3 text-xs font-medium transition ${
+                          hasStateReadCbs && stateReadBehavior === "per-turn"
+                            ? "bg-white text-zinc-950 shadow-sm"
+                            : "text-zinc-500"
+                        }`}
+                      >
+                        <input
+                          aria-describedby={tooltipId}
+                          checked={stateReadBehavior === "per-turn"}
+                          className="sr-only"
+                          name="state-read-behavior"
+                          onChange={() => changeStateReadBehavior("per-turn")}
+                          type="radio"
+                        />
+                        비관
+                      </label>
+                    )}
+                  </Tooltip>
+                  <Tooltip
+                    content="변수 값이 고정되어 캐시가 잘 유지되는 환경을 가정합니다"
+                    placement="bottom"
                   >
-                    <input
-                      checked={stateReadBehavior === "fixed"}
-                      className="sr-only"
-                      name="state-read-behavior"
-                      onChange={() => changeStateReadBehavior("fixed")}
-                      type="radio"
-                    />
-                    낙관 · 고정
-                  </label>
+                    {(tooltipId) => (
+                      <label
+                        className={`flex min-h-10 cursor-pointer items-center rounded-md px-3 text-xs font-medium transition ${
+                          hasStateReadCbs && stateReadBehavior === "fixed"
+                            ? "bg-white text-zinc-950 shadow-sm"
+                            : "text-zinc-500"
+                        }`}
+                      >
+                        <input
+                          aria-describedby={tooltipId}
+                          checked={stateReadBehavior === "fixed"}
+                          className="sr-only"
+                          name="state-read-behavior"
+                          onChange={() => changeStateReadBehavior("fixed")}
+                          type="radio"
+                        />
+                        낙관
+                      </label>
+                    )}
+                  </Tooltip>
                 </div>
-                <p
-                  className="text-xs leading-5 text-zinc-500"
-                  id="state-read-description"
-                >
-                  {hasStateReadCbs
-                    ? "선택한 가정을 모든 진단 세트에 똑같이 적용해요."
-                    : "상태 읽기 CBS가 없어 해당 없음"}
-                </p>
+                {!hasStateReadCbs && (
+                  <p className="text-xs leading-5 text-zinc-500">
+                    상태 읽기 CBS가 없어 해당 없음
+                  </p>
+                )}
               </div>
-              {requiresRerun ? (
-                <p className="mt-2 text-xs font-medium text-amber-700">
-                  가정이 바뀌어 이전 결과를 지웟어요. 전체 세트를 다시 실행해
-                  주세요.
-                </p>
-              ) : null}
             </fieldset>
             <ul className="mt-5 grid gap-2 sm:grid-cols-2">
               {scenarioPresetAvailability.map((availability) => (
@@ -806,8 +881,8 @@ export function App() {
                 type="button"
               >
                 {status === "running"
-                  ? "전체 세트 시뮬레이션 중..."
-                  : `${availableSetCount}개 세트 전체 실행`}
+                  ? "사용 패턴 시뮬레이션 중..."
+                  : `${availablePatternCount}개 사용 패턴 실행`}
               </button>
               <p className="text-xs text-zinc-500">
                 정책 production · 백엔드 3종 · 비용 0.9 / 0.25
@@ -818,12 +893,12 @@ export function App() {
               <div className="mt-5" aria-live="polite">
                 <div className="mb-2 flex justify-between text-xs text-zinc-500">
                   <span>
-                    {progress.currentSetLabel === null
+                    {progress.currentRunLabel === null
                       ? "결과를 정리하는 중"
-                      : `${progress.currentSetLabel} 계산 중`}
+                      : `${progress.currentRunLabel} 계산 중`}
                   </span>
                   <span>
-                    {progress.completedSets} / {progress.totalSets}
+                    {progress.completedRuns} / {progress.totalRuns}
                   </span>
                 </div>
                 <div className="h-2 overflow-hidden rounded-full bg-zinc-200">
@@ -854,14 +929,20 @@ export function App() {
             </div>
             <dl className="flex gap-6 text-right">
               <div>
-                <dt className="text-[11px] text-zinc-500">총 입력 토큰</dt>
+                <dt className="text-[11px] text-zinc-500">
+                  <MetricLabel
+                    label="총 입력 토큰"
+                    placement="bottom"
+                    tooltip={METRIC_TOOLTIPS.inputTokens}
+                  />
+                </dt>
                 <dd className="mt-1 text-lg font-semibold text-zinc-950">
                   {formatNumber(totalInputTokens)}
                 </dd>
               </div>
               {elapsedMilliseconds === null ? null : (
                 <div>
-                  <dt className="text-[11px] text-zinc-500">Worker 소요</dt>
+                  <dt className="text-[11px] text-zinc-500">계산 시간</dt>
                   <dd className="mt-1 text-lg font-semibold text-zinc-950">
                     {formatElapsed(elapsedMilliseconds)}
                   </dd>
@@ -870,22 +951,23 @@ export function App() {
             </dl>
           </div>
           <p className="mt-3 max-w-3xl text-sm leading-6 text-zinc-600">
-            순절감은{" "}
+            이득 본 토큰은{" "}
             <span className="font-medium text-zinc-900">
-              읽기 토큰 × 90% − 쓰기 토큰 × 25%
+              캐시 읽기 토큰 × 90% − 캐시 쓰기 토큰 × 25%
             </span>
             예요. 캐시를 읽으면 그 토큰의 90%를 아끼고, 쓸 때는 25% 웃돈을
-            내므로 그 차액을 입력 토큰으로 나눈 절감률을 보여줘요. 캐시 미사용은
-            정의상 0%이며, 각 밴드의 0선이 그 기준선이에요.
+            내므로 그 차액을 입력 토큰으로 나눈 절감률을 보여줘요. 캐시를 쓰지
+            않았을 때 = 0%예요.
           </p>
 
           <div className="mt-5 rounded-2xl border border-zinc-200 bg-white p-4 sm:p-5">
-            <p className="text-sm font-medium text-zinc-900">
-              막대의 폭 = 서버 상황에 따른 불확실성 범위, 점 = 실제로 예상되는
-              값
+            <h3 className="text-sm font-medium text-zinc-900">효율 범위</h3>
+            <p className="mt-1 text-sm text-zinc-600">
+              막대는 캐시 생명주기 가정 세 가지에 걸친 효율의 폭이고, 점은 실측
+              조건에서의 값이에요.
             </p>
             <div
-              aria-label="밴드 범례"
+              aria-label="효율 범위 범례"
               className="mt-4 flex flex-wrap gap-x-6 gap-y-3 text-xs text-zinc-600"
             >
               <span className="inline-flex items-center gap-2">
@@ -894,43 +976,21 @@ export function App() {
                   <span className="absolute top-1 left-0 h-3 w-px bg-zinc-600" />
                   <span className="absolute top-1 right-0 h-3 w-px bg-zinc-600" />
                 </span>
-                막대 구간 · pessimistic ~ optimistic
+                막대 · 효율 범위
               </span>
               <span className="inline-flex items-center gap-2">
                 <span
                   aria-hidden="true"
                   className="h-4 w-4 rounded-full border-2 border-white bg-zinc-950 shadow-sm"
                 />
-                동그란 점 · calibrated 실측 기준선
+                점 · 실측 조건의 값
               </span>
-              <span>0선 · 캐시 미사용 0% 기준선</span>
+              <span>캐시를 쓰지 않았을 때 = 0%</span>
             </div>
-            <div className="mt-4 grid gap-3 border-t border-zinc-100 pt-4 text-xs leading-5 text-zinc-500 sm:grid-cols-3">
-              <p>
-                <span className="font-medium text-zinc-700">
-                  pessimistic · 하한
-                </span>
-                <br />
-                히트해도 TTL 수명을 갱신하지 않고(
-                <code>refreshTtlOnRead: false</code>), 캐시 슬롯을 다른 대화와
-                경쟁해요(<code>windowScope: global</code>).
-              </p>
-              <p>
-                <span className="font-medium text-zinc-700">
-                  calibrated · 실측 기준선
-                </span>
-                <br />
-                TTL 30분 하드 만료, 히트 시 수명 갱신, exact 매칭, per-key
-                윈도우 50이에요.
-              </p>
-              <p>
-                <span className="font-medium text-zinc-700">
-                  optimistic · 상한
-                </span>
-                <br />
-                <code>infiniteTtl: true</code>로 캐시가 만료되지 않는다고
-                가정해요.
-              </p>
+            <div className="mt-4 grid gap-3 border-t border-zinc-100 pt-4 text-xs leading-5 text-zinc-700 sm:grid-cols-3">
+              <BackendConditionLabel backend="pessimistic" placement="bottom" />
+              <BackendConditionLabel backend="calibrated" placement="bottom" />
+              <BackendConditionLabel backend="optimistic" placement="bottom" />
             </div>
           </div>
 
@@ -939,12 +999,10 @@ export function App() {
               <thead className="border-b border-zinc-200 text-xs text-zinc-500">
                 <tr>
                   <th className="px-4 py-3 font-medium">
-                    세트 · calibrated 높은 순
+                    사용 패턴 · 실측 조건 높은 순
                   </th>
-                  <th className="px-4 py-3 font-medium">calibrated 실측점</th>
-                  <th className="min-w-md px-4 py-3 font-medium">
-                    pessimistic 하한 ~ optimistic 상한
-                  </th>
+                  <th className="px-4 py-3 font-medium">실측 조건</th>
+                  <th className="min-w-md px-4 py-3 font-medium">효율 범위</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-100">
@@ -952,25 +1010,29 @@ export function App() {
                   const pessimisticRate = savingRate(row.pessimistic);
                   const calibratedRate = savingRate(row.calibrated);
                   const optimisticRate = savingRate(row.optimistic);
-                  const pessimisticPosition = bandPosition(
+                  const pessimisticPosition = ratePosition(
                     pessimisticRate,
                     rateDomain,
                   );
-                  const calibratedPosition = bandPosition(
+                  const calibratedPosition = ratePosition(
                     calibratedRate,
                     rateDomain,
                   );
-                  const optimisticPosition = bandPosition(
+                  const optimisticPosition = ratePosition(
                     optimisticRate,
                     rateDomain,
                   );
-                  const bandLeft = Math.min(
+                  const rangeLeft = Math.min(
                     pessimisticPosition,
+                    calibratedPosition,
                     optimisticPosition,
                   );
-                  const bandWidth = Math.abs(
-                    optimisticPosition - pessimisticPosition,
+                  const rangeRight = Math.max(
+                    pessimisticPosition,
+                    calibratedPosition,
+                    optimisticPosition,
                   );
+                  const rangeWidth = rangeRight - rangeLeft;
                   const selected = row.id === selectedScenarioRow?.id;
                   return (
                     <tr
@@ -1008,9 +1070,9 @@ export function App() {
                           토큰
                         </p>
                         <p className="mt-2 text-[11px] leading-5 text-zinc-400">
-                          입력 {formatNumber(row.calibrated.inputTokens)} · 읽기{" "}
-                          {formatNumber(row.calibrated.readTokens)} · 쓰기{" "}
-                          {formatNumber(row.calibrated.writeTokens)}
+                          입력 {formatNumber(row.calibrated.inputTokens)} · 캐시
+                          읽기 {formatNumber(row.calibrated.readTokens)} · 캐시
+                          쓰기 {formatNumber(row.calibrated.writeTokens)}
                         </p>
                       </td>
                       <td className="px-4 py-4 align-top tabular-nums">
@@ -1020,7 +1082,11 @@ export function App() {
                               row.pessimistic.netSavedTokens,
                             )}
                           >
-                            하한 {formatRate(pessimisticRate)}
+                            <BackendConditionLabel
+                              backend="pessimistic"
+                              placement="bottom"
+                            />{" "}
+                            {formatRate(pessimisticRate)}
                             <span className="ml-1 text-zinc-400">
                               (
                               {formatSignedNumber(
@@ -1034,7 +1100,11 @@ export function App() {
                               row.optimistic.netSavedTokens,
                             )}`}
                           >
-                            상한 {formatRate(optimisticRate)}
+                            <BackendConditionLabel
+                              backend="optimistic"
+                              placement="bottom"
+                            />{" "}
+                            {formatRate(optimisticRate)}
                             <span className="ml-1 text-zinc-400">
                               (
                               {formatSignedNumber(
@@ -1047,29 +1117,29 @@ export function App() {
                         <div className="relative h-9">
                           <div className="absolute top-2 left-0 h-px w-full bg-zinc-200" />
                           <span
-                            aria-label="캐시 미사용 0% 기준선"
+                            aria-label="캐시를 쓰지 않았을 때 = 0%"
                             className="absolute top-0 h-5 w-px bg-zinc-300"
                             style={{ left: `${zeroPosition}%` }}
                           />
                           <div
                             className="absolute top-1.5 h-1 rounded-full bg-zinc-400"
                             style={{
-                              left: `${bandLeft}%`,
-                              width: `${Math.max(0.75, bandWidth)}%`,
+                              left: `${rangeLeft}%`,
+                              width: `${Math.max(0.75, rangeWidth)}%`,
                             }}
                           />
                           <span
-                            aria-label="pessimistic 하한"
+                            aria-label="30분 만료 · 연장 없음"
                             className="absolute top-1 h-3 w-px bg-zinc-500"
                             style={{ left: `${pessimisticPosition}%` }}
                           />
                           <span
-                            aria-label="optimistic 상한"
+                            aria-label="만료 없음"
                             className="absolute top-1 h-3 w-px bg-zinc-500"
                             style={{ left: `${optimisticPosition}%` }}
                           />
                           <span
-                            aria-label="calibrated 실측 기준점"
+                            aria-label="30분 만료 · 읽으면 연장"
                             className="absolute top-0.5 h-4 w-4 -translate-x-1/2 rounded-full border-2 border-white bg-zinc-950 shadow-sm"
                             style={{ left: `${calibratedPosition}%` }}
                           />
@@ -1097,15 +1167,15 @@ export function App() {
                     {selectedScenarioRow.label}
                   </h3>
                   <p className="mt-1 text-xs text-zinc-500">
-                    production · calibrated 실측 기준선
+                    production · 30분 만료 · 읽으면 연장
                     {selectedScenarioRow.calibratedResults.length > 1
                       ? ` · ${selectedScenarioRow.calibratedResults.length}개 세션 중 첫 세션`
                       : ""}
                     {" · "}
                     {hasStateReadCbs
                       ? stateReadBehavior === "per-turn"
-                        ? "상태 읽기 비관(매턴 변동)"
-                        : "상태 읽기 낙관(고정)"
+                        ? "상태 읽기 비관"
+                        : "상태 읽기 낙관"
                       : "상태 읽기 해당 없음"}
                   </p>
                 </div>
@@ -1124,18 +1194,40 @@ export function App() {
                         <th className="px-4 py-3 font-medium">요청</th>
                         <th className="px-4 py-3 text-right font-medium">분</th>
                         <th className="px-4 py-3 text-right font-medium">
-                          입력
+                          <MetricLabel
+                            label="입력 토큰"
+                            placement="bottom"
+                            tooltip={METRIC_TOOLTIPS.requestInputTokens}
+                          />
                         </th>
                         <th className="px-4 py-3 text-right font-medium">
-                          읽기
+                          <MetricLabel
+                            label="캐시 읽기"
+                            placement="bottom"
+                            tooltip={METRIC_TOOLTIPS.readTokens}
+                          />
                         </th>
                         <th className="px-4 py-3 text-right font-medium">
-                          쓰기
+                          <MetricLabel
+                            label="캐시 쓰기"
+                            placement="bottom"
+                            tooltip={METRIC_TOOLTIPS.writeTokens}
+                          />
                         </th>
                         <th className="px-4 py-3 text-right font-medium">
-                          순절감
+                          <MetricLabel
+                            label="이득 본 토큰"
+                            placement="bottom"
+                            tooltip={METRIC_TOOLTIPS.netSavedTokens}
+                          />
                         </th>
-                        <th className="px-4 py-3 font-medium">앵커</th>
+                        <th className="px-4 py-3 font-medium">
+                          <MetricLabel
+                            label="브레이크포인트"
+                            placement="bottom"
+                            tooltip={METRIC_TOOLTIPS.breakpoint}
+                          />
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-zinc-100">
