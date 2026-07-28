@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type { JsonObject, JsonValue } from "../message-types";
 
 export type CacheHitSimulatorPreset =
@@ -176,11 +175,16 @@ function commonPrefix(left: string, right: string): string {
 }
 
 function deterministicUnitInterval(value: string): number {
-  const hashPrefix = createHash("sha256")
-    .update(value)
-    .digest("hex")
-    .slice(0, 8);
-  return Number.parseInt(hashPrefix, 16) / 0xffffffff;
+  let hash = 0x811c9dc5;
+  for (
+    let characterIndex = 0;
+    characterIndex < value.length;
+    characterIndex += 1
+  ) {
+    hash ^= value.charCodeAt(characterIndex);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0) / 0xffffffff;
 }
 
 function optionsForPreset(
