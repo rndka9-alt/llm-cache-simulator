@@ -44,9 +44,13 @@ async function runRequest(
   if (activeLayout === null) {
     throw new Error("먼저 프리셋 파일을 불러와 주세요.");
   }
-  const variants = await runSimulationVariants(activeLayout, (progress) => {
-    postResponse({ ...progress, type: "progress" });
-  });
+  const variants = await runSimulationVariants(
+    activeLayout,
+    request.placements,
+    (progress) => {
+      postResponse({ ...progress, type: "progress" });
+    },
+  );
   postResponse({ type: "complete", variants });
 }
 

@@ -1,4 +1,8 @@
 import type { StandaloneSimulationReport } from "@simulator";
+import type {
+  BreakpointDiagnostic,
+  BreakpointPlacement,
+} from "./breakpoint-policy";
 import type { SanitizedPresetLayout } from "./preset";
 import type { ScenarioEventMap, StateReadBehavior } from "./scenario";
 
@@ -9,6 +13,7 @@ export interface DecodeWorkerRequest {
 }
 
 export interface RunWorkerRequest {
+  placements: readonly BreakpointPlacement[];
   type: "run";
 }
 
@@ -27,6 +32,7 @@ export interface ProgressWorkerResponse {
 }
 
 export interface SimulationVariantResult {
+  diagnostics: Record<string, readonly BreakpointDiagnostic[]>;
   events: ScenarioEventMap;
   report: StandaloneSimulationReport;
   stateReadBehavior: StateReadBehavior;

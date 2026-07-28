@@ -5,6 +5,7 @@ import type {
   ScenarioEventType,
   ScenarioRequestEventMap,
 } from "../scenario";
+import { Tooltip } from "./Tooltip";
 import {
   useId,
   useState,
@@ -57,6 +58,8 @@ const EVENT_LANE_Y = PLOT_BOTTOM_Y + 51;
 // 17 viewBox units stay above 24 CSS pixels at the chart's 44rem minimum width.
 const EVENT_MARK_HIT_RADIUS = 17;
 const EVENT_MARK_HIGHLIGHT_SCALE = 1.45;
+const EVENT_MARK_GROUP_SCALE = 1.24;
+const EVENT_MARK_GROUP_MUTED_OPACITY = 0.48;
 const EVENT_MARK_RELATED_OPACITY = 0.58;
 const EVENT_MARK_MUTED_OPACITY = 0.18;
 const Y_TICK_COUNT = 5;
@@ -126,6 +129,7 @@ interface PositionedEventMark {
 interface EventInteractionProps {
   activeEventMark: ActiveEventMark | null;
   chartId: ChartId;
+  highlightedEventType: ScenarioEventType | null;
   onFocusedEventMarkChange: (mark: ActiveEventMark | null) => void;
   onHoveredEventMarkChange: (mark: ActiveEventMark | null) => void;
 }
@@ -419,9 +423,13 @@ function EventMark({ color, shape }: { color: string; shape: EventShape }) {
 }
 
 function EventFilterLine({
+  onFocusedEventTypeChange,
+  onHoveredEventTypeChange,
   onToggle,
   visibleEventTypes,
 }: {
+  onFocusedEventTypeChange: (type: ScenarioEventType | null) => void;
+  onHoveredEventTypeChange: (type: ScenarioEventType | null) => void;
   onToggle: (type: ScenarioEventType) => void;
   visibleEventTypes: ReadonlySet<ScenarioEventType>;
 }) {
@@ -435,33 +443,45 @@ function EventFilterLine({
         {EVENT_FILTER_DEFINITIONS.map((definition) => {
           const visible = visibleEventTypes.has(definition.type);
           return (
-            <button
-              aria-pressed={visible}
-              className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs transition ${
-                visible
-                  ? "bg-zinc-100 text-zinc-900"
-                  : "bg-white text-zinc-400 hover:bg-zinc-50"
-              }`}
+            <Tooltip
+              content={EVENT_EXPLANATIONS[definition.type]}
               key={definition.type}
-              onClick={() => onToggle(definition.type)}
-              type="button"
+              placement="bottom"
             >
-              <svg
-                aria-hidden="true"
-                className={visible ? "opacity-100" : "opacity-45"}
-                height={18}
-                viewBox="0 0 20 20"
-                width={18}
-              >
-                <g transform="translate(10 10)">
-                  <EventMark
-                    color={eventColor(definition.cacheImpact)}
-                    shape={definition.shape}
-                  />
-                </g>
-              </svg>
-              {definition.label}
-            </button>
+              {(tooltipId) => (
+                <button
+                  aria-describedby={tooltipId}
+                  aria-pressed={visible}
+                  className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs transition ${
+                    visible
+                      ? "bg-zinc-100 text-zinc-900"
+                      : "bg-white text-zinc-400 hover:bg-zinc-50"
+                  }`}
+                  onBlur={() => onFocusedEventTypeChange(null)}
+                  onClick={() => onToggle(definition.type)}
+                  onFocus={() => onFocusedEventTypeChange(definition.type)}
+                  onMouseEnter={() => onHoveredEventTypeChange(definition.type)}
+                  onMouseLeave={() => onHoveredEventTypeChange(null)}
+                  type="button"
+                >
+                  <svg
+                    aria-hidden="true"
+                    className={visible ? "opacity-100" : "opacity-45"}
+                    height={18}
+                    viewBox="0 0 20 20"
+                    width={18}
+                  >
+                    <g transform="translate(10 10)">
+                      <EventMark
+                        color={eventColor(definition.cacheImpact)}
+                        shape={definition.shape}
+                      />
+                    </g>
+                  </svg>
+                  {definition.label}
+                </button>
+              )}
+            </Tooltip>
           );
         })}
       </div>
@@ -556,6 +576,7 @@ export function EventLane({
   activeEventMark,
   chartId,
   events,
+  highlightedEventType,
   onFocusedEventMarkChange,
   onHoveredEventMarkChange,
   requests,
@@ -564,6 +585,7 @@ export function EventLane({
   activeEventMark: ActiveEventMark | null;
   chartId: ChartId;
   events: ScenarioRequestEventMap;
+  highlightedEventType: ScenarioEventType | null;
   onFocusedEventMarkChange: (mark: ActiveEventMark | null) => void;
   onHoveredEventMarkChange: (mark: ActiveEventMark | null) => void;
   requests: readonly StandaloneReplayRequestLog[];
@@ -601,32 +623,46 @@ export function EventLane({
         이벤트
       </text>
       {marks.map((mark) => {
-        const highlighted =
-          activeEventMark !== null && sameEventMark(activeEventMark, mark);
+        const individuallyHighlighted =
+          highlightedEventType === null &&
+          activeEventMark !== null &&
+          sameEventMark(activeEventMark, mark);
+        const groupHighlighted = highlightedEventType === mark.event.type;
         const related =
           activeEventMark !== null &&
           activeEventMark.event.type === mark.event.type;
         const emphasis =
-          activeEventMark === null
-            ? "default"
-            : highlighted
-              ? "active"
-              : related
-                ? "related"
-                : "muted";
+          highlightedEventType !== null
+            ? groupHighlighted
+              ? "group"
+              : "group-muted"
+            : activeEventMark === null
+              ? "default"
+              : individuallyHighlighted
+                ? "active"
+                : related
+                  ? "related"
+                  : "muted";
         const opacity =
-          emphasis === "related"
-            ? EVENT_MARK_RELATED_OPACITY
-            : emphasis === "muted"
-              ? EVENT_MARK_MUTED_OPACITY
-              : 1;
+          emphasis === "group-muted"
+            ? EVENT_MARK_GROUP_MUTED_OPACITY
+            : emphasis === "related"
+              ? EVENT_MARK_RELATED_OPACITY
+              : emphasis === "muted"
+                ? EVENT_MARK_MUTED_OPACITY
+                : 1;
+        const scale = individuallyHighlighted
+          ? EVENT_MARK_HIGHLIGHT_SCALE
+          : groupHighlighted
+            ? EVENT_MARK_GROUP_SCALE
+            : null;
         return (
           <g
-            aria-label={`${mark.event.label}. ${
-              EVENT_EXPLANATIONS[mark.event.type]
-            }`}
+            aria-label={`${mark.event.label}, 요청 #${mark.requestIndex + 1}`}
             data-event-emphasis={emphasis}
-            data-event-highlighted={highlighted ? "true" : undefined}
+            data-event-highlighted={
+              individuallyHighlighted ? "true" : undefined
+            }
             data-event-lane-type={mark.event.type}
             key={`${mark.requestIndex}-${mark.event.type}-${mark.eventIndex}`}
             onBlur={() => onFocusedEventMarkChange(null)}
@@ -648,7 +684,7 @@ export function EventLane({
               fill="transparent"
               r={EVENT_MARK_HIT_RADIUS}
             />
-            {highlighted ? (
+            {individuallyHighlighted ? (
               <>
                 <circle
                   data-event-ring="ink"
@@ -666,11 +702,7 @@ export function EventLane({
                 />
               </>
             ) : null}
-            <g
-              transform={
-                highlighted ? `scale(${EVENT_MARK_HIGHLIGHT_SCALE})` : undefined
-              }
-            >
+            <g transform={scale === null ? undefined : `scale(${scale})`}>
               <EventMark
                 color={eventColor(mark.event.cacheImpact)}
                 shape={eventDefinition(mark.event.type).shape}
@@ -873,91 +905,6 @@ function ChartTooltip({ lines, pointX, title }: ChartTooltipProps) {
   );
 }
 
-function wrapTooltipText(
-  text: string,
-  maximumCharacters: number,
-): readonly string[] {
-  const lines: string[] = [];
-  let currentLine = "";
-  text.split(" ").forEach((word) => {
-    const candidate = currentLine === "" ? word : `${currentLine} ${word}`;
-    if (candidate.length <= maximumCharacters) {
-      currentLine = candidate;
-      return;
-    }
-    if (currentLine !== "") {
-      lines.push(currentLine);
-    }
-    currentLine = word;
-  });
-  if (currentLine !== "") {
-    lines.push(currentLine);
-  }
-  return lines;
-}
-
-function EventTooltip({
-  activeEventMark,
-  pointCount,
-}: {
-  activeEventMark: ActiveEventMark;
-  pointCount: number;
-}) {
-  const width = 400;
-  const descriptionLines = wrapTooltipText(
-    EVENT_EXPLANATIONS[activeEventMark.event.type],
-    34,
-  );
-  const height = 45 + descriptionLines.length * 18;
-  const pointX = xPosition(activeEventMark.requestPosition, pointCount);
-  const tooltipX = Math.max(
-    PLOT_LEFT,
-    Math.min(pointX + 14, CHART_WIDTH - PLOT_RIGHT - width),
-  );
-  const tooltipY = PLOT_TOP + 8;
-  return (
-    <g pointerEvents="none" role="tooltip">
-      <rect
-        fill="#ffffff"
-        height={height}
-        rx={8}
-        stroke="var(--chart-axis)"
-        width={width}
-        x={tooltipX}
-        y={tooltipY}
-      />
-      <text
-        fill="var(--chart-profit-line)"
-        fontSize={11}
-        fontWeight={600}
-        x={tooltipX + 12}
-        y={tooltipY + 19}
-      >
-        {activeEventMark.event.label}
-        <tspan fill="var(--chart-label)" fontWeight={400}>
-          {` · 요청 #${activeEventMark.requestIndex + 1}`}
-        </tspan>
-      </text>
-      <text
-        fill="var(--chart-secondary-text)"
-        fontSize={11}
-        x={tooltipX + 12}
-        y={tooltipY + 41}
-      >
-        {descriptionLines.map((line, index) => (
-          <tspan
-            dy={index === 0 ? 0 : 18}
-            key={`${line}-${index}`}
-            x={tooltipX + 12}
-          >
-            {line}
-          </tspan>
-        ))}
-      </text>
-    </g>
-  );
-}
-
 function EventCrosshair({
   activeEventMark,
   pointCount,
@@ -1041,6 +988,7 @@ function PerRequestNetSavingsChart({
   activeEventMark,
   chartId,
   events,
+  highlightedEventType,
   onFocusedEventMarkChange,
   onHoveredEventMarkChange,
   requests,
@@ -1131,6 +1079,7 @@ function PerRequestNetSavingsChart({
             activeEventMark={activeEventMark}
             chartId={chartId}
             events={events}
+            highlightedEventType={highlightedEventType}
             onFocusedEventMarkChange={onFocusedEventMarkChange}
             onHoveredEventMarkChange={onHoveredEventMarkChange}
             requests={requests}
@@ -1161,12 +1110,6 @@ function PerRequestNetSavingsChart({
               />
             )}
           </InteractiveLayer>
-          {activeEventMark?.chartId === chartId ? (
-            <EventTooltip
-              activeEventMark={activeEventMark}
-              pointCount={requests.length}
-            />
-          ) : null}
         </svg>
       </div>
     </figure>
@@ -1177,6 +1120,7 @@ function CumulativeProfitChart({
   activeEventMark,
   chartId,
   events,
+  highlightedEventType,
   onFocusedEventMarkChange,
   onHoveredEventMarkChange,
   requests,
@@ -1296,6 +1240,7 @@ function CumulativeProfitChart({
             activeEventMark={activeEventMark}
             chartId={chartId}
             events={events}
+            highlightedEventType={highlightedEventType}
             onFocusedEventMarkChange={onFocusedEventMarkChange}
             onHoveredEventMarkChange={onHoveredEventMarkChange}
             requests={requests}
@@ -1332,12 +1277,6 @@ function CumulativeProfitChart({
               />
             )}
           </InteractiveLayer>
-          {activeEventMark?.chartId === chartId ? (
-            <EventTooltip
-              activeEventMark={activeEventMark}
-              pointCount={points.length}
-            />
-          ) : null}
         </svg>
       </div>
     </figure>
@@ -1348,6 +1287,7 @@ function ReadWriteChart({
   activeEventMark,
   chartId,
   events,
+  highlightedEventType,
   onFocusedEventMarkChange,
   onHoveredEventMarkChange,
   requests,
@@ -1472,6 +1412,7 @@ function ReadWriteChart({
             activeEventMark={activeEventMark}
             chartId={chartId}
             events={events}
+            highlightedEventType={highlightedEventType}
             onFocusedEventMarkChange={onFocusedEventMarkChange}
             onHoveredEventMarkChange={onHoveredEventMarkChange}
             requests={requests}
@@ -1520,12 +1461,6 @@ function ReadWriteChart({
               />
             )}
           </InteractiveLayer>
-          {activeEventMark?.chartId === chartId ? (
-            <EventTooltip
-              activeEventMark={activeEventMark}
-              pointCount={requests.length}
-            />
-          ) : null}
         </svg>
       </div>
     </figure>
@@ -1551,6 +1486,16 @@ export function RequestCharts({
     useState<ActiveEventMark | null>(null);
   const [focusedEventMark, setFocusedEventMark] =
     useState<ActiveEventMark | null>(null);
+  const [hoveredEventType, setHoveredEventType] =
+    useState<ScenarioEventType | null>(null);
+  const [focusedEventType, setFocusedEventType] =
+    useState<ScenarioEventType | null>(null);
+  const highlightedEventType = focusedEventType ?? hoveredEventType;
+  const displayedEventTypes = new Set(visibleEventTypes);
+  if (highlightedEventType !== null) {
+    // 꺼진 필터도 설명을 살피는 동안에는 분포를 잠시 확인할 수 있어야 한다.
+    displayedEventTypes.add(highlightedEventType);
+  }
   const candidateEventMark = focusedEventMark ?? hoveredEventMark;
   const candidateRequest =
     candidateEventMark === null
@@ -1560,7 +1505,7 @@ export function RequestCharts({
     candidateEventMark === null || candidateRequest === undefined
       ? undefined
       : requestEvents(events, candidateRequest.requestIndex).filter((event) =>
-          visibleEventTypes.has(event.type),
+          displayedEventTypes.has(event.type),
         )[candidateEventMark.eventIndex];
   const activeEventMark =
     candidateEventMark !== null &&
@@ -1604,6 +1549,8 @@ export function RequestCharts({
   return (
     <div className="grid gap-3" style={CHART_COLOR_PROPERTIES}>
       <EventFilterLine
+        onFocusedEventTypeChange={setFocusedEventType}
+        onHoveredEventTypeChange={setHoveredEventType}
         onToggle={toggleEventType}
         visibleEventTypes={visibleEventTypes}
       />
@@ -1611,28 +1558,31 @@ export function RequestCharts({
         activeEventMark={activeEventMark}
         chartId="per-request-savings"
         events={events}
+        highlightedEventType={highlightedEventType}
         onFocusedEventMarkChange={changeFocusedEventMark}
         onHoveredEventMarkChange={changeHoveredEventMark}
         requests={requests}
-        visibleEventTypes={visibleEventTypes}
+        visibleEventTypes={displayedEventTypes}
       />
       <CumulativeProfitChart
         activeEventMark={activeEventMark}
         chartId="cumulative-profit"
         events={events}
+        highlightedEventType={highlightedEventType}
         onFocusedEventMarkChange={changeFocusedEventMark}
         onHoveredEventMarkChange={changeHoveredEventMark}
         requests={requests}
-        visibleEventTypes={visibleEventTypes}
+        visibleEventTypes={displayedEventTypes}
       />
       <ReadWriteChart
         activeEventMark={activeEventMark}
         chartId="read-write"
         events={events}
+        highlightedEventType={highlightedEventType}
         onFocusedEventMarkChange={changeFocusedEventMark}
         onHoveredEventMarkChange={changeHoveredEventMark}
         requests={requests}
-        visibleEventTypes={visibleEventTypes}
+        visibleEventTypes={displayedEventTypes}
       />
     </div>
   );

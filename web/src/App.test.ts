@@ -49,7 +49,15 @@ const SINGLE_ROW_LAYOUT: SanitizedPresetLayout = {
 describe("preset layout details", () => {
   it("서명 문법 대신 역할 설명이 있는 열 우선 카드 목록을 렌더한다", () => {
     const markup = renderToStaticMarkup(
-      createElement(PresetLayoutDetails, { layout: LAYOUT }),
+      createElement(PresetLayoutDetails, {
+        disabled: false,
+        layout: LAYOUT,
+        onAddBreakpoint: () => undefined,
+        onChangeBreakpointDepth: () => undefined,
+        onLimitReached: () => undefined,
+        onRemoveBreakpoint: () => undefined,
+        placements: [],
+      }),
     );
 
     expect(markup).toContain("01 · 프리셋 구성");
@@ -71,9 +79,43 @@ describe("preset layout details", () => {
 
   it("항목이 하나뿐이면 넓은 화면에서도 한 열을 유지한다", () => {
     const markup = renderToStaticMarkup(
-      createElement(PresetLayoutDetails, { layout: SINGLE_ROW_LAYOUT }),
+      createElement(PresetLayoutDetails, {
+        disabled: false,
+        layout: SINGLE_ROW_LAYOUT,
+        onAddBreakpoint: () => undefined,
+        onChangeBreakpointDepth: () => undefined,
+        onLimitReached: () => undefined,
+        onRemoveBreakpoint: () => undefined,
+        placements: [],
+      }),
     );
 
     expect(markup).not.toContain("sm:columns-2");
+  });
+
+  it("놓인 브레이크포인트를 별도 블록으로 표시하고 대화 위치에 depth를 제공한다", () => {
+    const markup = renderToStaticMarkup(
+      createElement(PresetLayoutDetails, {
+        disabled: false,
+        layout: LAYOUT,
+        onAddBreakpoint: () => undefined,
+        onChangeBreakpointDepth: () => undefined,
+        onLimitReached: () => undefined,
+        onRemoveBreakpoint: () => undefined,
+        placements: [
+          {
+            cardIndex: 1,
+            depth: 2,
+            id: "breakpoint-1",
+          },
+        ],
+      }),
+    );
+
+    expect(markup).toContain("브레이크포인트 1");
+    expect(markup).toContain("2번째 카드 뒤");
+    expect(markup).toContain(">depth<");
+    expect(markup).toContain('value="2"');
+    expect(markup).toContain(">제거<");
   });
 });

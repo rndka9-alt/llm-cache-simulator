@@ -107,14 +107,15 @@ describe("request charts", () => {
     expect(markup).toContain("방 전환·복귀");
   });
 
-  it("이벤트 마크에 설명·키보드 포커스·24px 이상 히트 영역을 제공한다", () => {
+  it("종류 설명은 필터에 한 번만 두고 마크에는 요청 위치와 키보드 포커스를 제공한다", () => {
     const markup = renderToStaticMarkup(
       createElement(RequestCharts, { events: EVENTS, requests: REQUESTS }),
     );
 
     expect(
       markup.match(/대화가 길어져서 오래된 앞부분이 잘렸어요/g),
-    ).toHaveLength(3);
+    ).toHaveLength(1);
+    expect(markup).toContain("컨텍스트 트림, 요청 #1");
     expect(markup).not.toMatch(/프리픽스|엔트리|exact|frontier/);
     expect(
       markup.match(/data-event-lane-type="trim"[^>]*tabindex="0"/g),
@@ -150,6 +151,7 @@ describe("request charts", () => {
         },
         chartId: "cumulative-profit",
         events: EMPHASIS_EVENTS,
+        highlightedEventType: null,
         onFocusedEventMarkChange: () => undefined,
         onHoveredEventMarkChange: () => undefined,
         requests: REQUESTS,
@@ -167,6 +169,28 @@ describe("request charts", () => {
     expect(markup).toContain(
       'data-event-ring="surface" fill="none" r="8.25" stroke="#ffffff"',
     );
+  });
+
+  it("필터 종류 강조는 링 없이 확대하고 다른 종류를 약하게만 흐린다", () => {
+    const markup = renderToStaticMarkup(
+      createElement(EventLane, {
+        activeEventMark: null,
+        chartId: "cumulative-profit",
+        events: EMPHASIS_EVENTS,
+        highlightedEventType: "trim",
+        onFocusedEventMarkChange: () => undefined,
+        onHoveredEventMarkChange: () => undefined,
+        requests: REQUESTS,
+        visibleEventTypes: new Set<ScenarioEventType>(["reroll", "trim"]),
+      }),
+    );
+
+    expect(markup).toMatch(/data-event-emphasis="group"[^>]*opacity="1"/);
+    expect(markup).toMatch(
+      /data-event-emphasis="group-muted"[^>]*opacity="0.48"/,
+    );
+    expect(markup).toContain('transform="scale(1.24)"');
+    expect(markup).not.toContain("data-event-ring");
   });
 
   it("검증된 역할별 색을 custom property로 한 곳에서 공급한다", () => {

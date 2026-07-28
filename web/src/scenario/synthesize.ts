@@ -9,6 +9,18 @@ import {
 
 export const stateReadBehaviorSchema = z.enum(["fixed", "per-turn"]);
 
+export const DEFAULT_LEGACY_FORMATTING_ORDER: readonly string[] = [
+  "main",
+  "description",
+  "personaPrompt",
+  "chats",
+  "lastChat",
+  "jailbreak",
+  "lorebook",
+  "globalNote",
+  "authorNote",
+];
+
 const probabilitySchema = z.number().finite().min(0).max(1);
 
 const conditionalLoreBehaviorSchema = z.discriminatedUnion("mode", [
@@ -267,7 +279,22 @@ export interface ScenarioEvent {
 export type ScenarioRequestEventMap = Record<number, readonly ScenarioEvent[]>;
 export type ScenarioEventMap = Record<string, ScenarioRequestEventMap>;
 
+export interface CardMessagePosition {
+  afterMessageIndex: number | null;
+  messageIndexes: readonly number[];
+}
+
+export type ScenarioRequestCardMessageMap = Record<
+  number,
+  Record<number, CardMessagePosition>
+>;
+export type ScenarioCardMessageMap = Record<
+  string,
+  ScenarioRequestCardMessageMap
+>;
+
 export interface SynthesizedScenarioBatch {
+  cardMessages: ScenarioCardMessageMap;
   events: ScenarioEventMap;
   scenarios: readonly SynthesizedScenario[];
 }
@@ -277,11 +304,13 @@ type SynthesizedMessage =
 type SynthesizedRole = SynthesizedMessage["role"];
 
 interface BuiltScenario {
+  cardMessages: ScenarioRequestCardMessageMap;
   events: ScenarioRequestEventMap;
   scenario: SynthesizedScenario;
 }
 
 interface AssembledRequest {
+  cardMessages: Record<number, CardMessagePosition>;
   messages: SynthesizedMessage[];
   volatileCbsChanged: boolean;
 }
@@ -300,13 +329,19 @@ interface DerivedContentCard {
 }
 
 interface DerivedChatCard {
+  cardIndex: number;
   kind: "chat";
   rangeEnd: number | "end";
   rangeStart: number;
   systemize: boolean;
 }
 
-type DerivedCard = DerivedContentCard | DerivedChatCard;
+interface DerivedBoundaryCard {
+  cardIndex: number;
+  kind: "boundary";
+}
+
+type DerivedCard = DerivedBoundaryCard | DerivedContentCard | DerivedChatCard;
 
 interface RoomState {
   activeConditionalCards: boolean[];
@@ -476,6 +511,7 @@ function deriveTemplateCards(
     if (card.type === "chat") {
       return [
         {
+          cardIndex,
           kind: "chat",
           rangeEnd: card.rangeEnd ?? "end",
           rangeStart: card.rangeStart ?? 0,
@@ -487,7 +523,7 @@ function deriveTemplateCards(
     }
     const tokens = cardTokens(card);
     if (tokens === 0 || card.type === "cache") {
-      return [];
+      return [{ cardIndex, kind: "boundary" }];
     }
     return [
       {
@@ -528,21 +564,12 @@ function legacyTextForKey(
 function deriveLegacyCards(
   layout: Extract<SanitizedPresetLayout, { format: "legacy" }>,
 ): DerivedCard[] {
-  const order = layout.formatingOrder ?? [
-    "main",
-    "description",
-    "personaPrompt",
-    "chats",
-    "lastChat",
-    "jailbreak",
-    "lorebook",
-    "globalNote",
-    "authorNote",
-  ];
+  const order = layout.formatingOrder ?? DEFAULT_LEGACY_FORMATTING_ORDER;
   return order.flatMap((key, cardIndex): DerivedCard[] => {
     if (key === "chats") {
       return [
         {
+          cardIndex,
           kind: "chat",
           rangeEnd: -1,
           rangeStart: 0,
@@ -553,6 +580,7 @@ function deriveLegacyCards(
     if (key === "lastChat") {
       return [
         {
+          cardIndex,
           kind: "chat",
           rangeEnd: "end",
           rangeStart: -1,
@@ -811,6 +839,7 @@ function buildSessionScenario(
     turn: number,
     requestSerial: number,
   ): AssembledRequest {
+    const cardMessages: Record<number, CardMessagePosition> = {};
     const messages: SynthesizedMessage[] = [];
     const history = [...room.history];
     let contentCardIndex = 0;
@@ -859,28 +888,55 @@ function buildSessionScenario(
     }
 
     derivedCards.forEach((card) => {
+      const firstMessageIndex = messages.length;
+      if (card.kind === "boundary") {
+        cardMessages[card.cardIndex] = {
+          afterMessageIndex: messages.length === 0 ? null : messages.length - 1,
+          messageIndexes: [],
+        };
+        return;
+      }
       if (card.kind === "chat") {
         foundChatCard = true;
         messages.push(...selectHistory(history, card));
+        cardMessages[card.cardIndex] = {
+          afterMessageIndex: messages.length === 0 ? null : messages.length - 1,
+          messageIndexes: Array.from(
+            { length: messages.length - firstMessageIndex },
+            (_, messageOffset) => firstMessageIndex + messageOffset,
+          ),
+        };
         return;
       }
       const currentContentIndex = contentCardIndex;
       contentCardIndex += 1;
       if (currentContentIndex === depthNoteContentIndex) {
+        cardMessages[card.cardIndex] = {
+          afterMessageIndex: messages.length === 0 ? null : messages.length - 1,
+          messageIndexes: [],
+        };
         return;
       }
       if (
         card.conditional &&
         !room.activeConditionalCards[currentContentIndex]
       ) {
+        cardMessages[card.cardIndex] = {
+          afterMessageIndex: messages.length === 0 ? null : messages.length - 1,
+          messageIndexes: [],
+        };
         return;
       }
       messages.push(createContentMessage(card, currentContentIndex));
+      cardMessages[card.cardIndex] = {
+        afterMessageIndex: messages.length - 1,
+        messageIndexes: [messages.length - 1],
+      };
     });
     if (!foundChatCard) {
       messages.push(...history);
     }
-    return { messages, volatileCbsChanged };
+    return { cardMessages, messages, volatileCbsChanged };
   }
 
   function trimHistory(
@@ -904,6 +960,7 @@ function buildSessionScenario(
   }
 
   const requests: SynthesizedScenario["requests"][number][] = [];
+  const cardMessages: ScenarioRequestCardMessageMap = {};
   const events: ScenarioRequestEventMap = {};
   let currentRoomKey = "a";
   let requestSerial = 0;
@@ -915,6 +972,7 @@ function buildSessionScenario(
   ): void {
     const requestIndex = requests.length;
     requests.push({ elapsedMinutes, messages: assembledRequest.messages });
+    cardMessages[requestIndex] = assembledRequest.cardMessages;
     events[requestIndex] = assembledRequest.volatileCbsChanged
       ? [...requestEvents, VOLATILE_CBS_EVENT]
       : [...requestEvents];
@@ -1094,6 +1152,7 @@ function buildSessionScenario(
   }
 
   return {
+    cardMessages,
     events,
     scenario: {
       id: `layout-${sessionSeed}-${stateReadBehavior}`,
@@ -1114,10 +1173,13 @@ export function synthesizeScenarioBatch(
     (_, sessionIndex) => sessionIndex + 1,
   ).map((sessionSeed) => buildSessionScenario(layout, options, sessionSeed));
   const events: ScenarioEventMap = {};
+  const cardMessages: ScenarioCardMessageMap = {};
   builtScenarios.forEach((builtScenario) => {
+    cardMessages[builtScenario.scenario.id] = builtScenario.cardMessages;
     events[builtScenario.scenario.id] = builtScenario.events;
   });
   return {
+    cardMessages,
     events,
     scenarios: builtScenarios.map((builtScenario) => builtScenario.scenario),
   };

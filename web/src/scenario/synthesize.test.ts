@@ -84,6 +84,35 @@ describe("layout-derived scenario synthesizer", () => {
     ).toBe(40);
   });
 
+  it("요청마다 카드가 만든 메시지와 카드 뒤 경계 인덱스를 기록한다", () => {
+    const batch = synthesizeScenarioBatch(LAYOUT, {
+      ...OPTIONS,
+      behaviorProfile: {
+        ...DEFAULT_BEHAVIOR_PROFILE,
+        rerollProbability: 0,
+      },
+    });
+    const scenario = batch.scenarios[0];
+    if (scenario === undefined) {
+      throw new Error("Expected a synthesized scenario.");
+    }
+    const cardMessages = batch.cardMessages[scenario.id];
+    if (cardMessages === undefined) {
+      throw new Error("Expected card message positions.");
+    }
+
+    expect(cardMessages[0]).toEqual({
+      0: { afterMessageIndex: 0, messageIndexes: [0] },
+      1: { afterMessageIndex: 1, messageIndexes: [1] },
+      2: { afterMessageIndex: 2, messageIndexes: [2] },
+      3: { afterMessageIndex: 3, messageIndexes: [3] },
+    });
+    expect(cardMessages[1][1]).toEqual({
+      afterMessageIndex: 3,
+      messageIndexes: [1, 2, 3],
+    });
+  });
+
   it("휘발 CBS는 요청마다 바꾸고 고정 상태 읽기는 세션에서 유지한다", () => {
     const [fixedScenario] = synthesizeScenarios(LAYOUT, OPTIONS);
     const [perTurnScenario] = synthesizeScenarios(LAYOUT, {

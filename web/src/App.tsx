@@ -12,7 +12,12 @@ import {
   type DragEvent,
   type KeyboardEvent,
 } from "react";
-import { RequestCharts, Tooltip } from "./components";
+import {
+  MAX_STATIC_BREAKPOINTS,
+  type BreakpointDiagnostic,
+  type BreakpointPlacement,
+} from "./breakpoint-policy";
+import { RequestCharts, Toast, Tooltip } from "./components";
 import type {
   SanitizedCard,
   SanitizedPresetLayout,
@@ -21,6 +26,7 @@ import type {
 import { layoutReadsState } from "./preset";
 import {
   assessScenarioPresetAvailability,
+  DEFAULT_LEGACY_FORMATTING_ORDER,
   presetIdFromScenarioId,
   SCENARIO_PRESETS,
   type ScenarioEventMap,
@@ -67,9 +73,11 @@ interface BackendCondition {
 }
 
 interface LayoutRow {
+  cardIndex: number;
   characters: number;
   detail: string;
   index: number;
+  isChat: boolean;
   signals: string[];
   type: string;
 }
@@ -112,7 +120,6 @@ const METRIC_TOOLTIPS = {
   requestInputTokens: "이 요청에 들어간 전체 토큰 양이에요.",
   writeTokens: "새로 캐시에 저장한 토큰 양이에요.",
 };
-
 function formatNumber(value: number): string {
   return NUMBER_FORMATTER.format(value);
 }
@@ -186,9 +193,11 @@ function templateLayoutRows(
   layout: Extract<SanitizedPresetLayout, { format: "template" }>,
 ): LayoutRow[] {
   return layout.cards.map((card, index) => ({
+    cardIndex: index,
     characters: cardCharacters(card),
     detail: card.type === "chat" ? chatRangeDetail(card) : "",
     index: index + 1,
+    isChat: card.type === "chat",
     signals: cardSignals(card),
     type: card.type,
   }));
@@ -197,32 +206,40 @@ function templateLayoutRows(
 function legacyLayoutRows(
   layout: Extract<SanitizedPresetLayout, { format: "legacy" }>,
 ): LayoutRow[] {
+  const formattingOrder =
+    layout.formatingOrder ?? DEFAULT_LEGACY_FORMATTING_ORDER;
   const entries: { text: SanitizedText | undefined; type: string }[] = [
     { text: layout.mainPrompt, type: "main" },
     { text: layout.jailbreak, type: "jailbreak" },
     { text: layout.globalNote, type: "globalNote" },
   ];
-  return entries.flatMap(({ text, type }, index): LayoutRow[] => {
-    if (text === undefined) {
-      return [];
-    }
-    return [
-      {
-        characters: text.len,
-        detail: "",
-        index: index + 1,
-        signals: [
-          ...(text.volatileCbsCount > 0
-            ? [`요청마다 바뀌는 CBS ${text.volatileCbsCount}개`]
-            : []),
-          ...(text.stateReadCbsCount > 0
-            ? [`상태를 읽는 CBS ${text.stateReadCbsCount}개`]
-            : []),
-        ],
-        type,
-      },
-    ];
-  });
+  return entries
+    .flatMap(({ text, type }): LayoutRow[] => {
+      const cardIndex = formattingOrder.indexOf(type);
+      if (text === undefined || cardIndex < 0) {
+        return [];
+      }
+      return [
+        {
+          cardIndex,
+          characters: text.len,
+          detail: "",
+          index: 0,
+          isChat: false,
+          signals: [
+            ...(text.volatileCbsCount > 0
+              ? [`요청마다 바뀌는 CBS ${text.volatileCbsCount}개`]
+              : []),
+            ...(text.stateReadCbsCount > 0
+              ? [`상태를 읽는 CBS ${text.stateReadCbsCount}개`]
+              : []),
+          ],
+          type,
+        },
+      ];
+    })
+    .sort((left, right) => left.cardIndex - right.cardIndex)
+    .map((row, index) => ({ ...row, index: index + 1 }));
 }
 
 function layoutRows(layout: SanitizedPresetLayout): LayoutRow[] {
@@ -334,7 +351,10 @@ function createScenarioEfficiencyRows(
 ): ScenarioEfficiencyRow[] {
   const resultsByPreset = new Map<string, StandaloneReplayResult[]>();
   report.results.forEach((result) => {
-    if (result.policyName !== "production") {
+    if (
+      result.policyName !== "production" &&
+      result.policyName !== "static-breakpoints"
+    ) {
       throw new Error(`Unexpected simulation policy ${result.policyName}.`);
     }
     const presetId = presetIdFromScenarioId(result.scenarioId);
@@ -463,6 +483,42 @@ function requireSimulationVariant(
   return variant;
 }
 
+function requireBreakpointDiagnostics(
+  variant: SimulationVariantResult,
+  presetId: string,
+): readonly BreakpointDiagnostic[] {
+  const diagnostics = variant.diagnostics[presetId];
+  if (diagnostics === undefined) {
+    throw new Error(`Missing breakpoint diagnostics for preset ${presetId}.`);
+  }
+  return diagnostics;
+}
+
+function breakpointDiagnosticText(diagnostic: BreakpointDiagnostic): string {
+  if (diagnostic.status === "ignored") {
+    return "최대 4개 제한으로 이번 계산에는 적용되지 않았어요.";
+  }
+  if (diagnostic.status === "effective") {
+    return "같은 내용이 다시 나타나 캐시 읽기로 이어졌어요.";
+  }
+  if (diagnostic.status === "no-reuse") {
+    return "캐시 쓰기는 만들어졌지만, 같은 내용이 다시 나타나 캐시 읽기로 이어진 적은 없었어요.";
+  }
+  if (
+    diagnostic.belowMinimumRequestCount > 0 &&
+    diagnostic.unmarkedRequestCount > 0
+  ) {
+    return "캐시에 저장할 내용이 1,024토큰에 못 미치거나 표시할 메시지가 없어 캐시 쓰기가 만들어지지 않았어요.";
+  }
+  if (diagnostic.belowMinimumRequestCount > 0) {
+    return "캐시에 저장할 내용이 1,024토큰에 못 미쳐 캐시 쓰기가 만들어지지 않았어요.";
+  }
+  if (diagnostic.unmarkedRequestCount > 0) {
+    return "이 위치 앞에 표시할 수 있는 메시지가 없어 캐시 쓰기가 만들어지지 않았어요.";
+  }
+  return "이 위치에서는 캐시 쓰기가 만들어지지 않았어요.";
+}
+
 function BackendConditionLabel({
   backend,
   placement = "top",
@@ -511,9 +567,21 @@ function MetricLabel({
 }
 
 export function PresetLayoutDetails({
+  disabled,
   layout,
+  onAddBreakpoint,
+  onChangeBreakpointDepth,
+  onLimitReached,
+  onRemoveBreakpoint,
+  placements,
 }: {
+  disabled: boolean;
   layout: SanitizedPresetLayout;
+  onAddBreakpoint: (cardIndex: number) => void;
+  onChangeBreakpointDepth: (id: string, depth: number) => void;
+  onLimitReached: () => void;
+  onRemoveBreakpoint: (id: string) => void;
+  placements: readonly BreakpointPlacement[];
 }) {
   const rows = layoutRows(layout);
   const columnClassName = rows.length > 1 ? "sm:columns-2 sm:gap-px" : "";
@@ -543,35 +611,143 @@ export function PresetLayoutDetails({
         <ol
           className={`overflow-hidden rounded-xl border border-zinc-200 bg-zinc-200 ${columnClassName}`.trim()}
         >
-          {rows.map((row) => (
-            <li
-              className="mb-px min-w-0 break-inside-avoid bg-white px-4 py-3 last:mb-0"
-              key={`${row.index}-${row.type}`}
-            >
-              <div className="flex items-start gap-3">
-                <span className="w-5 shrink-0 text-xs tabular-nums text-zinc-400">
-                  {row.index}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
-                    <LayoutRoleLabel type={row.type} />
-                    <span className="shrink-0 text-xs tabular-nums text-zinc-500">
-                      {row.characters === 0
-                        ? "별도 본문 없음"
-                        : `${formatNumber(row.characters)}자 · 예상 ${formatNumber(
-                            Math.round(row.characters / 4),
-                          )}토큰`}
+          {rows.map((row) => {
+            const placement = placements.find(
+              (candidate) => candidate.cardIndex === row.cardIndex,
+            );
+            const atLimit =
+              placement === undefined &&
+              placements.length >= MAX_STATIC_BREAKPOINTS;
+            const addButton = (
+              <button
+                aria-disabled={atLimit}
+                className="min-h-7 rounded-lg px-2 text-[11px] font-medium text-zinc-500 opacity-0 transition group-hover:opacity-100 group-focus-within:opacity-100 hover:bg-zinc-100 hover:text-zinc-900 focus:opacity-100 focus-visible:ring-2 focus-visible:ring-zinc-400 disabled:cursor-not-allowed disabled:text-zinc-300"
+                disabled={disabled}
+                onClick={() => {
+                  if (atLimit) {
+                    onLimitReached();
+                    return;
+                  }
+                  onAddBreakpoint(row.cardIndex);
+                }}
+                type="button"
+              >
+                + 브레이크포인트
+              </button>
+            );
+            const placementNumber =
+              placement === undefined
+                ? 0
+                : placements.findIndex(
+                    (candidate) => candidate.id === placement.id,
+                  ) + 1;
+            return (
+              <li
+                className="mb-px min-w-0 break-inside-avoid last:mb-0"
+                key={`${row.index}-${row.type}`}
+              >
+                <div className="group bg-white px-4 py-3">
+                  <div className="flex items-start gap-3">
+                    <span className="w-5 shrink-0 text-xs tabular-nums text-zinc-400">
+                      {row.index}
                     </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 text-sm">
+                        <LayoutRoleLabel type={row.type} />
+                        <span className="shrink-0 text-xs tabular-nums text-zinc-500">
+                          {row.characters === 0
+                            ? "별도 본문 없음"
+                            : `${formatNumber(row.characters)}자 · 예상 ${formatNumber(
+                                Math.round(row.characters / 4),
+                              )}토큰`}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-5 text-zinc-500">
+                        {[row.detail, ...row.signals]
+                          .filter((value) => value.length > 0)
+                          .join(" · ") || "추가 특성 없음"}
+                      </p>
+                    </div>
                   </div>
-                  <p className="mt-1 text-xs leading-5 text-zinc-500">
-                    {[row.detail, ...row.signals]
-                      .filter((value) => value.length > 0)
-                      .join(" · ") || "추가 특성 없음"}
-                  </p>
+                  {placement === undefined ? (
+                    <div className="-mb-2 flex h-7 items-center justify-center">
+                      {atLimit ? (
+                        <Tooltip
+                          content="브레이크포인트는 최대 4개까지 놓을 수 있어요."
+                          placement="bottom"
+                        >
+                          {(tooltipId) => (
+                            <span aria-describedby={tooltipId}>
+                              {addButton}
+                            </span>
+                          )}
+                        </Tooltip>
+                      ) : (
+                        addButton
+                      )}
+                    </div>
+                  ) : null}
                 </div>
-              </div>
-            </li>
-          ))}
+                {placement === undefined ? null : (
+                  <div className="mt-px bg-zinc-50 px-4 py-3">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <span className="text-xs font-semibold text-zinc-900">
+                        브레이크포인트 {placementNumber}
+                      </span>
+                      <span className="text-[11px] text-zinc-500">
+                        {row.index}번째 카드 뒤
+                      </span>
+                      {row.isChat ? (
+                        <label className="ml-auto inline-flex items-center gap-2 text-xs text-zinc-600">
+                          <Tooltip
+                            content="이 위치 앞에서 메시지 종류와 관계없이, 끝부터 몇 개의 메시지에 브레이크포인트를 둘지 정해요."
+                            placement="bottom"
+                          >
+                            {(tooltipId) => (
+                              <span
+                                aria-describedby={tooltipId}
+                                className="cursor-help underline decoration-zinc-300 decoration-dotted underline-offset-4"
+                              >
+                                depth
+                              </span>
+                            )}
+                          </Tooltip>
+                          <input
+                            aria-label={`브레이크포인트 ${placementNumber} depth`}
+                            className="h-8 w-16 rounded-lg border border-zinc-300 bg-white px-2 text-right tabular-nums text-zinc-900 focus:border-zinc-500 focus:outline-none"
+                            disabled={disabled}
+                            max={120}
+                            min={1}
+                            onChange={(event) => {
+                              const depth = Number(event.currentTarget.value);
+                              if (Number.isInteger(depth) && depth >= 1) {
+                                onChangeBreakpointDepth(
+                                  placement.id,
+                                  Math.min(120, depth),
+                                );
+                              }
+                            }}
+                            type="number"
+                            value={placement.depth}
+                          />
+                        </label>
+                      ) : null}
+                      <button
+                        className={`min-h-8 rounded-lg px-2 text-xs text-zinc-500 transition hover:bg-zinc-200 hover:text-zinc-900 focus-visible:ring-2 focus-visible:ring-zinc-400 ${
+                          row.isChat ? "" : "ml-auto"
+                        }`}
+                        disabled={disabled}
+                        onClick={() => onRemoveBreakpoint(placement.id)}
+                        type="button"
+                      >
+                        제거
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ol>
       </div>
     </details>
@@ -583,6 +759,7 @@ export function App() {
   const fileGeneration = useRef(0);
   const fileInputReference = useRef<HTMLInputElement | null>(null);
   const runStartedAtReference = useRef<number | null>(null);
+  const toastGenerationReference = useRef(0);
   const [status, setStatus] = useState<AppStatus>("idle");
   const [dragging, setDragging] = useState(false);
   const [fileName, setFileName] = useState<string | null>(null);
@@ -604,6 +781,30 @@ export function App() {
     null,
   );
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [breakpointPlacements, setBreakpointPlacements] = useState<
+    readonly BreakpointPlacement[]
+  >([]);
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+  } | null>(null);
+
+  const showToast = useCallback((message: string): void => {
+    toastGenerationReference.current += 1;
+    setToast({ id: toastGenerationReference.current, message });
+  }, []);
+
+  const dismissToast = useCallback((): void => {
+    setToast(null);
+  }, []);
+
+  const invalidateSimulationResults = (): void => {
+    setSimulationVariants(null);
+    setSelectedScenarioPresetId(null);
+    setElapsedMilliseconds(null);
+    setErrorMessage(null);
+    setStatus("ready");
+  };
 
   const handleWorkerMessage = useCallback(
     (messageEvent: MessageEvent<WorkerResponse>) => {
@@ -670,6 +871,7 @@ export function App() {
         replaceWorker();
         setFileName(null);
         setLayout(null);
+        setBreakpointPlacements([]);
         setSimulationVariants(null);
         setElapsedMilliseconds(null);
         setErrorMessage("프리셋 파일은 한 번에 하나만 넣어 주세요.");
@@ -681,6 +883,7 @@ export function App() {
         replaceWorker();
         setFileName(file.name);
         setLayout(null);
+        setBreakpointPlacements([]);
         setSimulationVariants(null);
         setElapsedMilliseconds(null);
         setErrorMessage(".risup 또는 .risupreset 파일만 사용할 수 있어요.");
@@ -691,6 +894,7 @@ export function App() {
       const worker = replaceWorker();
       setFileName(file.name);
       setLayout(null);
+      setBreakpointPlacements([]);
       setSimulationVariants(null);
       setStateReadBehavior("per-turn");
       setElapsedMilliseconds(null);
@@ -746,6 +950,55 @@ export function App() {
     }
   };
 
+  const addBreakpoint = (cardIndex: number): void => {
+    if (
+      breakpointPlacements.some(
+        (placement) => placement.cardIndex === cardIndex,
+      )
+    ) {
+      return;
+    }
+    if (breakpointPlacements.length >= MAX_STATIC_BREAKPOINTS) {
+      showToast("브레이크포인트는 최대 4개까지 놓을 수 있어요.");
+      return;
+    }
+    const wasAutomatic = breakpointPlacements.length === 0;
+    setBreakpointPlacements([
+      ...breakpointPlacements,
+      {
+        cardIndex,
+        depth: 1,
+        id: `breakpoint-${cardIndex}`,
+      },
+    ]);
+    invalidateSimulationResults();
+    if (wasAutomatic) {
+      showToast("자동 breakpoint가 일시정지되었습니다");
+    }
+  };
+
+  const removeBreakpoint = (id: string): void => {
+    const nextPlacements = breakpointPlacements.filter(
+      (placement) => placement.id !== id,
+    );
+    if (nextPlacements.length === breakpointPlacements.length) {
+      return;
+    }
+    setBreakpointPlacements(nextPlacements);
+    invalidateSimulationResults();
+    if (breakpointPlacements.length > 0 && nextPlacements.length === 0) {
+      showToast("자동 breakpoint가 다시 시작되었습니다");
+    }
+  };
+
+  const changeBreakpointDepth = (id: string, depth: number): void => {
+    const nextPlacements = breakpointPlacements.map((placement) =>
+      placement.id === id ? { ...placement, depth } : placement,
+    );
+    setBreakpointPlacements(nextPlacements);
+    invalidateSimulationResults();
+  };
+
   const runSimulation = (): void => {
     if (layout === null || workerReference.current === null) {
       setErrorMessage("먼저 프리셋 파일을 불러와 주세요.");
@@ -759,7 +1012,10 @@ export function App() {
     setProgress({ completedRuns: 0, currentRunLabel: null, totalRuns: 0 });
     setStatus("running");
     runStartedAtReference.current = performance.now();
-    const request: WorkerRequest = { type: "run" };
+    const request: WorkerRequest = {
+      placements: breakpointPlacements,
+      type: "run",
+    };
     workerReference.current.postMessage(request);
   };
 
@@ -790,6 +1046,7 @@ export function App() {
         );
   const report = selectedSimulationVariant?.report ?? null;
   const scenarioEvents = selectedSimulationVariant?.events ?? {};
+  const fixedBreakpointMode = breakpointPlacements.length > 0;
   const scoreboardRows = useMemo(
     () => (report === null ? [] : createScenarioEfficiencyRows(report)),
     [report],
@@ -797,6 +1054,13 @@ export function App() {
   const selectedScenarioRow =
     scoreboardRows.find((row) => row.id === selectedScenarioPresetId) ??
     scoreboardRows[0];
+  const breakpointDiagnostics =
+    selectedSimulationVariant === null || selectedScenarioRow === undefined
+      ? []
+      : requireBreakpointDiagnostics(
+          selectedSimulationVariant,
+          selectedScenarioRow.id,
+        );
   const selectedResult = selectedScenarioRow?.calibratedResults[0];
   const selectedScenarioEvents =
     selectedResult === undefined
@@ -881,7 +1145,17 @@ export function App() {
       {layout !== null && (
         <>
           <section className="mt-10" aria-labelledby="layout-heading">
-            <PresetLayoutDetails layout={layout} />
+            <PresetLayoutDetails
+              disabled={status === "running"}
+              layout={layout}
+              onAddBreakpoint={addBreakpoint}
+              onChangeBreakpointDepth={changeBreakpointDepth}
+              onLimitReached={() =>
+                showToast("브레이크포인트는 최대 4개까지 놓을 수 있어요.")
+              }
+              onRemoveBreakpoint={removeBreakpoint}
+              placements={breakpointPlacements}
+            />
           </section>
 
           <section className="mt-10" aria-labelledby="parameters-heading">
@@ -999,6 +1273,11 @@ export function App() {
                   ? "사용 패턴 시뮬레이션 중..."
                   : `${availablePatternCount}개 사용 패턴 실행`}
               </button>
+              {fixedBreakpointMode ? (
+                <span className="rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-700">
+                  고정 breakpoint 모드
+                </span>
+              ) : null}
               <p className="text-xs text-zinc-500">
                 캐시 환경 3가지 · 읽기 90% 절감 · 쓰기 25% 추가 비용
               </p>
@@ -1074,6 +1353,49 @@ export function App() {
             내므로 그 차액을 입력 토큰으로 나눈 절감률을 보여줘요. 캐시를 쓰지
             않았을 때 = 0%예요.
           </p>
+
+          {breakpointDiagnostics.length > 0 ? (
+            <div className="mt-4 rounded-2xl border border-zinc-200 bg-white p-4">
+              <h3 className="text-sm font-medium text-zinc-900">
+                브레이크포인트 진단
+              </h3>
+              <p className="mt-1 text-sm text-zinc-600">
+                배치한 위치가 캐시 쓰기와 읽기로 이어졌는지 보여줘요.
+              </p>
+              <ul className="mt-3 divide-y divide-zinc-100">
+                {breakpointDiagnostics.map((diagnostic, index) => {
+                  const row =
+                    layout === null
+                      ? undefined
+                      : layoutRows(layout).find(
+                          (candidate) =>
+                            candidate.cardIndex === diagnostic.cardIndex,
+                        );
+                  return (
+                    <li
+                      className="py-3 first:pt-0 last:pb-0"
+                      key={diagnostic.id}
+                    >
+                      <p className="text-xs font-medium text-zinc-900">
+                        브레이크포인트 {index + 1}
+                        {row === undefined ? "" : ` · ${row.index}번째 카드 뒤`}
+                      </p>
+                      <p className="mt-1 text-xs leading-5 text-zinc-600">
+                        {breakpointDiagnosticText(diagnostic)}
+                      </p>
+                      {diagnostic.assistantFallbackCount > 0 ? (
+                        <p className="mt-1 text-xs leading-5 text-zinc-500">
+                          assistant 위치{" "}
+                          {formatNumber(diagnostic.assistantFallbackCount)}
+                          회는 앞쪽의 표시 가능한 메시지로 조정했어요.
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ) : null}
 
           <div className="mt-4 rounded-2xl border border-zinc-200 bg-white p-4">
             <h3 className="text-sm font-medium text-zinc-900">효율 범위</h3>
@@ -1389,6 +1711,13 @@ export function App() {
           Third-party notices
         </a>
       </footer>
+      {toast === null ? null : (
+        <Toast
+          key={toast.id}
+          message={toast.message}
+          onDismiss={dismissToast}
+        />
+      )}
     </main>
   );
 }

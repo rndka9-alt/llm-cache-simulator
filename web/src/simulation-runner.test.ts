@@ -1,7 +1,4 @@
-import type {
-  StandaloneSimulationInput,
-  StandaloneSimulationReport,
-} from "@simulator";
+import type { SimulationConfig, SimulationReport } from "@simulator";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SanitizedPresetLayout } from "./preset";
 import {
@@ -9,10 +6,17 @@ import {
   type SimulationProgress,
 } from "./simulation-runner";
 
-const runStandaloneSimulationMock = vi.hoisted(() => vi.fn());
+const simulateMock = vi.hoisted(() => vi.fn());
+const createProductionCachePolicyMock = vi.hoisted(() =>
+  vi.fn(() => ({
+    apply: vi.fn(),
+    name: "production",
+  })),
+);
 
 vi.mock("@simulator", () => ({
-  runStandaloneSimulation: runStandaloneSimulationMock,
+  createProductionCachePolicy: createProductionCachePolicyMock,
+  simulate: simulateMock,
 }));
 
 function legacyLayout(stateReadCbsCount: number): SanitizedPresetLayout {
@@ -30,18 +34,17 @@ function legacyLayout(stateReadCbsCount: number): SanitizedPresetLayout {
 
 describe("simulation runner", () => {
   beforeEach(() => {
-    runStandaloneSimulationMock.mockReset();
-    runStandaloneSimulationMock.mockImplementation(
-      async (
-        input: StandaloneSimulationInput,
-      ): Promise<StandaloneSimulationReport> => {
+    simulateMock.mockReset();
+    createProductionCachePolicyMock.mockClear();
+    simulateMock.mockImplementation(
+      async (input: SimulationConfig): Promise<SimulationReport> => {
         const scenario = input.scenarios[0];
         return {
           costModel: input.costModel,
-          results: input.cacheBackendPresets.map((backend) => ({
+          results: input.cacheHitSimulatorPresets.map((backend) => ({
             cacheHitSimulatorName: backend,
+            logs: [],
             policyName: "production",
-            requests: [],
             scenarioId: scenario.id,
             scenarioLabel: scenario.label,
             totalInputTokens: 0,
@@ -49,7 +52,6 @@ describe("simulation runner", () => {
             totalReadTokens: 0,
             totalWriteTokens: 0,
           })),
-          schemaVersion: 1,
         };
       },
     );
@@ -59,6 +61,7 @@ describe("simulation runner", () => {
     const progress: SimulationProgress[] = [];
     const variants = await runSimulationVariants(
       legacyLayout(1),
+      [],
       (nextProgress) => progress.push(nextProgress),
     );
 
@@ -79,6 +82,7 @@ describe("simulation runner", () => {
     const progress: SimulationProgress[] = [];
     const variants = await runSimulationVariants(
       legacyLayout(0),
+      [],
       (nextProgress) => progress.push(nextProgress),
     );
 
@@ -89,5 +93,14 @@ describe("simulation runner", () => {
       completedRuns: progress[0].totalRuns,
       currentRunLabel: null,
     });
+  });
+
+  it("배치가 없으면 simulate에 production 정책 factory를 직접 전달한다", async () => {
+    await runSimulationVariants(legacyLayout(0), [], () => undefined);
+
+    const firstConfig = simulateMock.mock.calls[0][0];
+    expect(firstConfig.policyFactories).toEqual([
+      createProductionCachePolicyMock,
+    ]);
   });
 });
